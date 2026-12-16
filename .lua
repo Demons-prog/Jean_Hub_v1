@@ -1,5 +1,5 @@
 --==================================================
--- ISAÍAS HUB PRIV v3 (WINDUI)
+-- Jean HUB PRIV v3 (WINDUI)
 -- Fast Punch real · Gimnasio Cero Grados · Navidad completa
 -- PARTE 1/5
 --==================================================
@@ -2282,9 +2282,9 @@ WindUI:SetTheme("Demon")
 WindUI.TransparencyValue = 0.45
 
 local Window = WindUI:CreateWindow({
-    Title = "💀 Isaías Hub Priv v3",
+    Title = "💀 Jean Hub Priv v1",
     Author = "Muscle Legends",
-    Folder = "IsaiasHubPriv",
+    Folder = "JeanHubPriv",
     Transparent = true,
     Theme = "Demon",
 })
@@ -2685,9 +2685,9 @@ local function Destroy()
     env.IsaiasHubDestroy = nil
     pcall(function() Window:Destroy() end)
 end
-env.IsaiasHubDestroy = Destroy
+env.JeanHubDestroy = Destroy
 Btn(tabSet, "❌ Cerrar y detener todo", Destroy)
 
 uiReady = true
-Notify("Isaías Hub Priv v3", "Cargado correctamente.")
-print("[Isaías Hub Priv v3] Cargado correctamente.")
+Notify("Jean Hub Priv v3", "Cargado correctamente.")
+print("[Jean Hub Priv v3] Cargado correctamente.")
