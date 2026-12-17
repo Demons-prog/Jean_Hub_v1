@@ -2411,7 +2411,7 @@ if Window then
         end)
     end
 -- >>> FIN PARTE 4 (sigue la Parte 5) <<<
-    -- >>> PARTE 5/5 <<<
+-- >>> PARTE 5/5 <<<
     ------------------------------------------------------------------
     -- REBIRTHS
     ------------------------------------------------------------------
@@ -2662,6 +2662,11 @@ if Window then
         Sw(tabXmas, "Auto Christmas Boss (solo bosses navideños)", false, function(e)
             if e then XMAS.StartBoss() else XMAS.StopBoss() end
         end)
+        Drop(tabXmas, "Boss de Navidad a atacar", { "Todos", "Cookie Crusher", "Frostfang Yeti",
+            "Peppermint Commander", "Krampus Warlord", "North Star Titan" }, "Todos", function(o)
+            XMAS.target = o
+            if XMAS.prevSel then XMAS.ApplyTarget() end -- cambia en vivo si ya está encendido
+        end)
         Sw(tabXmas, "Auto puntos de misión (ChristmasQuestSpot)", false, function(e) XMAS.SetCat("quest", e) end)
         Sw(tabXmas, "Auto cofres de boss navideños (no los de la casa)", false, function(e) XMAS.SetCat("chests", e) end)
         Sw(tabXmas, "Auto Calendario de Adviento", false, function(e) XMAS.SetCat("advent", e) end)
@@ -2812,7 +2817,7 @@ if Window then
             pcall(function() WindUI:SetTheme(c) end)
         end)
         Btn(tabSet, "Detener script (apagar todo)", function()
-            if env.IsaiasHubDestroy then pcall(env.IsaiasHubDestroy) end
+            if env.JeanHubDestroy then pcall(env.JeanHubDestroy) end
         end)
     end
 end
@@ -2825,7 +2830,7 @@ Track(RunService.Stepped:Connect(function()
         if char then
             for _, p in ipairs(char:GetDescendants()) do
                 if p:IsA("BasePart") then p.CanCollide = false end
-            end
+               end
         end
     end
 end))
@@ -2842,6 +2847,7 @@ Track(player.Idled:Connect(function()
         pcall(function() VU:CaptureController(); VU:ClickButton2(Vector2.new()) end)
     end
 end))
+
 local lastFpsTime = tick()
 local lastFrames = 0
 Track(RunService.Heartbeat:Connect(function()
@@ -2872,7 +2878,7 @@ task.spawn(function()
 end)
 
 -- === DESTROY ===
-env.IsaiasHubDestroy = function()
+env.JeanHubDestroy = function()
     State.Alive = false
     for _, c in ipairs(Connections) do
         pcall(function() c:Disconnect() end)
@@ -2886,13 +2892,13 @@ env.IsaiasHubDestroy = function()
     pcall(EX.Cleanup)
     pcall(function() healthGui:Destroy() end)
     pcall(function() if Window and Window.Destroy then Window:Destroy() end end)
-    env.IsaiasHubDestroy = nil
+    env.JeanHubDestroy = nil
     Notify("Hub", "Script detenido correctamente.")
 end
 
 Track(player.AncestryChanged:Connect(function()
     if not player:IsDescendantOf(game) then
-        pcall(env.IsaiasHubDestroy)
+        pcall(env.JeanHubDestroy)
     end
 end))
 
