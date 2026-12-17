@@ -1,12 +1,12 @@
 -- >>> PARTE 1/5 <<<
 --==================================================
--- JEAN HUB PRIV v1 (WINDUI) - Completo y corregido
+-- Jean Hub PRIV v1 (WINDUI) - Completo y corregido
 -- UI: WindUI | Créditos: Jean
 -- Pega las 5 partes EN ORDEN, una debajo de otra, en un solo archivo.
 --==================================================
 
 local env = (getgenv and getgenv()) or _G
-if env.JeanHubDestroy then pcall(env.JeanHubDestroy) end -- evita cargas duplicadas
+if env.IsaiasHubDestroy then pcall(env.IsaiasHubDestroy) end -- evita cargas duplicadas
 
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -323,7 +323,8 @@ local function StartAutoRep()
             if now >= nextPing then
                 nextPing = now + 0.5
                 local p = ReadPing() or 0
-                if p > 500 then lag = true elseif p <= 250 then lag = false end
+                -- se pausa al pasar de 5000 ms y continúa cuando baja a 500 ms o menos
+                if p > 5000 then lag = true elseif p <= 500 then lag = false end
                 Perf.Lag = lag
             end
             if lag then
@@ -550,9 +551,9 @@ function BEST.EquipAura(perk, silent)
         return false
     end
     local cur = player:FindFirstChild("equippedPowerUp")
-    if cur and cur.Value == best then return true end
+        if cur and cur.Value == best then return true end
     pcall(function() ev:FireServer("equipPowerUp", best) end)
-    task.wait(0.3)
+  task.wait(0.3)
     if cur and cur.Value ~= best then
         if not BEST.auraWarned then
             BEST.auraWarned = true
@@ -904,13 +905,7 @@ end
 local function ClaimChest(boss, prompt, part)
     ChestSeen[boss] = true
     task.wait(0.3)
-    local hrp = GetHRP()
-    if hrp and part.Parent then
-        pcall(function()
-            hrp.CFrame = CFrame.lookAt(part.Position + Vector3.new(0,3,4), part.Position)
-            hrp.AssemblyLinearVelocity = Vector3.zero
-        end)
-    end
+    -- (sin teletransporte: ya no te mete dentro del cofre del jefe)
     task.wait(0.2)
     for _ = 1, 6 do
         if not State.AutoFarmBoss or not boss.Parent then break end
@@ -1091,17 +1086,17 @@ end
 -- === EVENTO DE NAVIDAD (por tags de CollectionService) ===
 -- Datos reales del juego: cada punto del evento tiene su tag, así que ya no se
 -- busca por nombre ni se recorre el mapa. Solo se leen listas pequeñas:
---   ChristmasQuestSpot (27) · ChristmasBossChestSpot (5)  (los cofres de la CASA navideña ya NO se visitan)
+--   ChristmasQuestSpot (27) · ChristmasHouseChestSpot (2) · ChristmasBossChestSpot (5)
 --   AdventCalendarPrompt (2) · ChristmasBoss (5 bosses, ya entran en GetBossList)
 local XMAS = {
     bosses = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" },
     cats = {
-        quest  = { on = false, tags = { "ChristmasQuestSpot" } },
-        chests = { on = false, tags = { "ChristmasBossChestSpot" } },
+   quest  = { on = false, tags = { "ChristmasQuestSpot" } },
+        chests = { on = false, tags = { "ChristmasHouseChestSpot", "ChristmasBossChestSpot" } },
         advent = { on = false, tags = { "AdventCalendarPrompt" } },
     },
     visited = setmetatable({}, { __mode = "k" }), cooldown = 20,
-    prevSel = nil, ownsFarm = false, gen = 0, running = false, target = "Todos",
+    prevSel = nil, ownsFarm = false, gen = 0, running = false,
 }
 
 function XMAS.Candidates()
@@ -1133,9 +1128,14 @@ function XMAS.Step()
         end
     end
     if not best then return end
-    hrp.CFrame = CFrame.new(bestPos + Vector3.new(0, 4, 0))
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    task.wait(0.15)
+    -- cofres de la casa navideña y del boss: NO teletransportar (no te mete dentro)
+    local noTp = CollectionService:HasTag(best, "ChristmasHouseChestSpot")
+        or CollectionService:HasTag(best, "ChristmasBossChestSpot")
+    if not noTp then
+        hrp.CFrame = CFrame.new(bestPos + Vector3.new(0, 4, 0))
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        task.wait(0.15)
+    end
     local model = best:FindFirstAncestorOfClass("Model")
     local prompt = best:FindFirstChildWhichIsA("ProximityPrompt", true)
         or (model and model:FindFirstChildWhichIsA("ProximityPrompt", true))
@@ -1180,20 +1180,12 @@ function XMAS.StopSpots()
 end
 
 -- Boss: usa el Auto Farm de bosses con SOLO los 5 bosses navideños
--- Aplica el boss elegido ("Todos" o uno solo). Los bosses de playa quedan apagados,
--- así que NO te teletransporta a ningún otro boss que no hayas elegido.
-function XMAS.ApplyTarget()
-    for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
-    for _, n in ipairs(XMAS.bosses) do
-        State.BossSelection[n] = (XMAS.target == "Todos" or XMAS.target == n)
-    end
-end
-
 function XMAS.StartBoss()
     if XMAS.prevSel then return end
     XMAS.prevSel = {}
     for k, v in pairs(State.BossSelection) do XMAS.prevSel[k] = v end
-    XMAS.ApplyTarget()
+    for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
+    for _, n in ipairs(XMAS.bosses) do State.BossSelection[n] = true end
     XMAS.ownsFarm = not State.AutoFarmBoss
     State.AutoChristmasBoss = true
     StartBossFarm()
@@ -1219,7 +1211,7 @@ end
 -- Usa FormatNum (el string.format("%d") revienta con vidas enormes),
 -- se actualiza 10 veces/seg y se recrea al reaparecer.
 local healthGui = Instance.new("ScreenGui")
-healthGui.Name = "JeanHealthBars"
+healthGui.Name = "IsaiasHealthBars"
 healthGui.ResetOnSpawn = false
 healthGui.Parent = player:WaitForChild("PlayerGui")
 
@@ -2114,7 +2106,7 @@ function EX.WaterStep()
         end
         if not EX.waterPart then
             local p = Instance.new("Part")
-            p.Name = "JeanWater"
+            p.Name = "IsaiasWater"
             p.Size = Vector3.new(30, 1, 30)
             p.Anchored = true
             p.Transparency = 1
@@ -2333,9 +2325,9 @@ tema("Amarillo", "#facc15", "#2a2405", "#ffffff")
 local Window
 local okW, errW = pcall(function()
     Window = WindUI:CreateWindow({
-        Title = "Jean Hub Priv v1",
+        Title = "Isaías Hub Priv v2",
         Author = "Muscle Legends",
-        Folder = "JeanHubPriv",
+        Folder = "IsaiasHubPriv",
         Transparent = true,
         Theme = "Azul",
     })
@@ -2411,7 +2403,7 @@ if Window then
         end)
     end
 -- >>> FIN PARTE 4 (sigue la Parte 5) <<<
-    -- >>> PARTE 5/5 <<<
+      -- >>> PARTE 5/5 <<<
     ------------------------------------------------------------------
     -- REBIRTHS
     ------------------------------------------------------------------
@@ -2662,13 +2654,8 @@ if Window then
         Sw(tabXmas, "Auto Christmas Boss (solo bosses navideños)", false, function(e)
             if e then XMAS.StartBoss() else XMAS.StopBoss() end
         end)
-        Drop(tabXmas, "Boss de Navidad a atacar", { "Todos", "Cookie Crusher", "Frostfang Yeti",
-            "Peppermint Commander", "Krampus Warlord", "North Star Titan" }, "Todos", function(o)
-            XMAS.target = o
-            if XMAS.prevSel then XMAS.ApplyTarget() end -- cambia en vivo si ya está encendido
-        end)
         Sw(tabXmas, "Auto puntos de misión (ChristmasQuestSpot)", false, function(e) XMAS.SetCat("quest", e) end)
-        Sw(tabXmas, "Auto cofres de boss navideños (no los de la casa)", false, function(e) XMAS.SetCat("chests", e) end)
+        Sw(tabXmas, "Auto cofres navideños", false, function(e) XMAS.SetCat("chests", e) end)
         Sw(tabXmas, "Auto Calendario de Adviento", false, function(e) XMAS.SetCat("advent", e) end)
         Sld(tabXmas, "Segundos entre visitas al mismo punto", 5, 120, 20, function(v) XMAS.cooldown = v end)
     end
@@ -2817,7 +2804,7 @@ if Window then
             pcall(function() WindUI:SetTheme(c) end)
         end)
         Btn(tabSet, "Detener script (apagar todo)", function()
-            if env.JeanHubDestroy then pcall(env.JeanHubDestroy) end
+            if env.IsaiasHubDestroy then pcall(env.IsaiasHubDestroy) end
         end)
     end
 end
@@ -2845,7 +2832,7 @@ end))
 Track(player.Idled:Connect(function()
     if State.AntiAFK then
         pcall(function() VU:CaptureController(); VU:ClickButton2(Vector2.new()) end)
-    end
+   end
 end))
 
 local lastFpsTime = tick()
@@ -2878,7 +2865,7 @@ task.spawn(function()
 end)
 
 -- === DESTROY ===
-env.JeanHubDestroy = function()
+env.IsaiasHubDestroy = function()
     State.Alive = false
     for _, c in ipairs(Connections) do
         pcall(function() c:Disconnect() end)
@@ -2892,15 +2879,15 @@ env.JeanHubDestroy = function()
     pcall(EX.Cleanup)
     pcall(function() healthGui:Destroy() end)
     pcall(function() if Window and Window.Destroy then Window:Destroy() end end)
-    env.JeanHubDestroy = nil
+    env.IsaiasHubDestroy = nil
     Notify("Hub", "Script detenido correctamente.")
 end
 
 Track(player.AncestryChanged:Connect(function()
     if not player:IsDescendantOf(game) then
-        pcall(env.JeanHubDestroy)
+        pcall(env.IsaiasHubDestroy)
     end
 end))
 
-Notify("JEAN HUB PRIV v1", "Cargado correctamente. Créditos: Jean.")
+Notify("Jean HUB PRIV v1", "Cargado correctamente. Créditos: Jean.")
 -- >>> FIN: ya pegaste las 5 partes <<<
