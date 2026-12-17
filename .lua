@@ -1092,7 +1092,7 @@ end
 -- Datos reales del juego: cada punto del evento tiene su tag, así que ya no se
 -- busca por nombre ni se recorre el mapa. Solo se leen listas pequeñas:
 --   ChristmasQuestSpot (27) · ChristmasBossChestSpot (5)  (los cofres de la CASA navideña ya NO se visitan)
---   AdventCalendarPrompt (2) · ChristmasBoss (5 bosses, ya entran en GetBossList)
+--   AdventCalendarPrompt (2) ·· ChristmasBoss (5 bosses, ya entran en GetBossList)
 local XMAS = {
     bosses = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" },
     cats = {
@@ -1101,7 +1101,7 @@ local XMAS = {
         advent = { on = false, tags = { "AdventCalendarPrompt" } },
     },
     visited = setmetatable({}, { __mode = "k" }), cooldown = 20,
-    prevSel = nil, ownsFarm = false, gen = 0, running = false,
+    prevSel = nil, ownsFarm = false, gen = 0, running = false, target = "Todos",
 }
 
 function XMAS.Candidates()
@@ -1180,12 +1180,20 @@ function XMAS.StopSpots()
 end
 
 -- Boss: usa el Auto Farm de bosses con SOLO los 5 bosses navideños
+-- Aplica el boss elegido ("Todos" o uno solo). Los bosses de playa quedan apagados,
+-- así que NO te teletransporta a ningún otro boss que no hayas elegido.
+function XMAS.ApplyTarget()
+    for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
+    for _, n in ipairs(XMAS.bosses) do
+        State.BossSelection[n] = (XMAS.target == "Todos" or XMAS.target == n)
+    end
+end
+
 function XMAS.StartBoss()
     if XMAS.prevSel then return end
     XMAS.prevSel = {}
     for k, v in pairs(State.BossSelection) do XMAS.prevSel[k] = v end
-    for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
-    for _, n in ipairs(XMAS.bosses) do State.BossSelection[n] = true end
+    XMAS.ApplyTarget()
     XMAS.ownsFarm = not State.AutoFarmBoss
     State.AutoChristmasBoss = true
     StartBossFarm()
@@ -1205,7 +1213,7 @@ function XMAS.StopAll()
     XMAS.StopSpots()
     XMAS.StopBoss()
 end
--- >>> FIN PARTE 2 (sigue la Parte 3) <<<
+-- >>> FIN PARTE 2 (sigue la Parte 3) <<
 -- >>> PARTE 3/5 <<<
 -- === BARRAS DE VIDA (K ... Dc) ===
 -- Usa FormatNum (el string.format("%d") revienta con vidas enormes),
