@@ -1,6 +1,6 @@
 -- >>> PARTE 1/5 <<<
 --==================================================
--- Jean HUB PRIV v1 (WINDUI) - Completo y corregido
+-- JEAN HUB PRIV v1 (WINDUI) - Completo y corregido
 -- UI: WindUI | Créditos: Jean
 -- Pega las 5 partes EN ORDEN, una debajo de otra, en un solo archivo.
 --==================================================
@@ -1092,7 +1092,7 @@ end
 -- Datos reales del juego: cada punto del evento tiene su tag, así que ya no se
 -- busca por nombre ni se recorre el mapa. Solo se leen listas pequeñas:
 --   ChristmasQuestSpot (27) · ChristmasBossChestSpot (5)  (los cofres de la CASA navideña ya NO se visitan)
---   AdventCalendarPrompt (2) ·· ChristmasBoss (5 bosses, ya entran en GetBossList)
+--   AdventCalendarPrompt (2) · ChristmasBoss (5 bosses, ya entran en GetBossList)
 local XMAS = {
     bosses = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" },
     cats = {
@@ -1213,7 +1213,7 @@ function XMAS.StopAll()
     XMAS.StopSpots()
     XMAS.StopBoss()
 end
--- >>> FIN PARTE 2 (sigue la Parte 3) <<
+-- >>> FIN PARTE 2 (sigue la Parte 3) <<<
 -- >>> PARTE 3/5 <<<
 -- === BARRAS DE VIDA (K ... Dc) ===
 -- Usa FormatNum (el string.format("%d") revienta con vidas enormes),
@@ -2333,7 +2333,7 @@ tema("Amarillo", "#facc15", "#2a2405", "#ffffff")
 local Window
 local okW, errW = pcall(function()
     Window = WindUI:CreateWindow({
-        Title = "Jean Hub Priv v2",
+        Title = "Jean Hub Priv v1",
         Author = "Muscle Legends",
         Folder = "JeanHubPriv",
         Transparent = true,
@@ -2411,7 +2411,7 @@ if Window then
         end)
     end
 -- >>> FIN PARTE 4 (sigue la Parte 5) <<<
--- >>> PARTE 5/5 <<<
+    -- >>> PARTE 5/5 <<<
     ------------------------------------------------------------------
     -- REBIRTHS
     ------------------------------------------------------------------
@@ -2830,7 +2830,7 @@ Track(RunService.Stepped:Connect(function()
         if char then
             for _, p in ipairs(char:GetDescendants()) do
                 if p:IsA("BasePart") then p.CanCollide = false end
-               end
+            end
         end
     end
 end))
@@ -2902,5 +2902,5 @@ Track(player.AncestryChanged:Connect(function()
     end
 end))
 
-Notify("Jean HUB PRIV v2", "Cargado correctamente. Créditos: Jean.")
+Notify("JEAN HUB PRIV v1", "Cargado correctamente. Créditos: Jean.")
 -- >>> FIN: ya pegaste las 5 partes <<<
