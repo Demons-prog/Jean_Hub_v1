@@ -1651,3 +1651,505 @@ local function CalcTick()
     end
 end
 -- >>> FIN PARTE 3 (sigue la Parte 4) <<<
+-- >>> PARTE 4/6 <<<
+-- === EXTRAS: rendimiento, FPS boost, vuelo, tamaño, anti-ragdoll, escáner ===
+local EX = {
+    perf = { dts = {}, n = 0, peak = 0, pings = {}, lastUi = 0 },
+    orig = {}, fog = nil, c0 = {}, paragraph = nil, scanParagraph = nil,
+    shieldWords = { "strength", "durab", "agil" },
+}
+setmetatable(EX.orig, { __mode = "k" })
+EX.shielded = setmetatable({}, { __mode = "k" })
+
+---------------- Panel de rendimiento ----------------
+function EX.PerfSample(dt)
+    local P = EX.perf
+    if dt <= 0 or dt > 1 then return end
+    P.n = (P.n % 600) + 1
+    P.dts[P.n] = dt
+    local fps = 1 / dt
+    if fps < 1000 and fps > P.peak then P.peak = fps end
+end
+
+-- devuelve fps promedio, fps "1% low" y pico
+function EX.PerfStats()
+    local P = EX.perf
+    local count = #P.dts
+    if count < 10 then return nil end
+    local list, sum = {}, 0
+    for i = 1, count do list[i] = P.dts[i]; sum = sum + P.dts[i] end
+    table.sort(list, function(a, b) return a > b end)
+    local k = math.max(1, math.floor(count * 0.01))
+    local worst = 0
+    for i = 1, k do worst = worst + list[i] end
+    return count / sum, k / worst, P.peak
+end
+
+function EX.PingSample()
+    local p = ReadPing()
+    if not p then return end
+    local t = EX.perf.pings
+    t[#t + 1] = p
+    if #t > 30 then table.remove(t, 1) end
+end
+
+function EX.PingStats()
+    local t = EX.perf.pings
+    if #t == 0 then return nil end
+    local jitter = 0
+    for i = 2, #t do jitter = jitter + math.abs(t[i] - t[i - 1]) end
+    return t[#t], (#t > 1) and (jitter / (#t - 1)) or 0
+end
+
+function EX.PerfText()
+    local lines = {}
+    local avg, low, peak = EX.PerfStats()
+    if avg then
+        lines[#lines + 1] = string.format("FPS: %d | 1%% low: %d | Pico: %d",
+            math.floor(avg + 0.5), math.floor(low + 0.5), math.floor(peak + 0.5))
+    else
+        lines[#lines + 1] = "FPS: midiendo..."
+    end
+    local ping, jit = EX.PingStats()
+    lines[#lines + 1] = ping and string.format("Ping: %d ms | Jitter: %.1f ms", math.floor(ping + 0.5), jit) or "Ping: n/d"
+    local rx, tx = 0, 0
+    pcall(function() rx = Stats.DataReceiveKbps; tx = Stats.DataSendKbps end)
+    lines[#lines + 1] = string.format("Red: bajada %.1f KB/s | subida %.1f KB/s", tonumber(rx) or 0, tonumber(tx) or 0)
+    local mem, heap = 0, 0
+    pcall(function() mem = Stats:GetTotalMemoryUsageMb() end)
+    pcall(function() heap = collectgarbage("count") / 1024 end)
+    lines[#lines + 1] = string.format("Memoria: %d MB | Heap Lua: %.1f MB", math.floor((tonumber(mem) or 0) + 0.5), tonumber(heap) or 0)
+    return table.concat(lines, "\n")
+end
+
+function EX.PerfTick() -- cada segundo
+    EX.PingSample()
+    local now = tick()
+    if EX.paragraph and now - EX.perf.lastUi >= 2 then
+        EX.perf.lastUi = now
+        local text = EX.PerfText()
+        pcall(function() EX.paragraph:SetDesc(text) end)
+    end
+end
+
+function EX.Purge()
+    pcall(function() collectgarbage("collect") end)
+    Notify("Memoria", "Recolector de basura ejecutado.")
+end
+
+function EX.SetFpsCap(n)
+    if type(setfpscap) == "function" then
+        pcall(setfpscap, n)
+        Notify("FPS", n == 0 and "Sin límite de FPS." or ("Límite: " .. n .. " FPS."))
+    else
+        Notify("FPS", "Tu executor no soporta setfpscap.")
+    end
+end
+
+---------------- Recursos, misiones y regalos (datos reales del juego) ----------------
+local RES = { paragraph = nil, qparagraph = nil, lastUi = 0 }
+
+local function RVal(container, name)
+    local v = container and container:FindFirstChild(name)
+    if v and v:IsA("ValueBase") then return ToNum(v.Value) end
+end
+
+function RES.Text()
+    local ls = player:FindFirstChild("leaderstats")
+    local gc = player:FindFirstChild("GymCurrencies")
+    local lines = {}
+    local function add(label, v, fmt)
+        if v ~= nil then lines[#lines + 1] = label .. ": " .. (fmt and fmt(v) or FormatNum(v)) end
+    end
+    add("Fuerza", RVal(ls, "Strength"))
+    add("Durabilidad", RVal(player, "Durability"))
+    add("Agilidad", RVal(player, "Agility"))
+    add("Renacimientos", RVal(ls, "Rebirths"))
+    add("Multiplicador de renas", RVal(player, "rebirthMultiplier"))
+    add("Tokens de renacer", RVal(player, "RebirthTokens"))
+    add("Kills", RVal(ls, "Kills"))
+    add("Brawls", RVal(ls, "Brawls"))
+    add("Gemas", RVal(player, "Gems"))
+    add("Fragmentos Overcharged", RVal(player, "OverchargedShards"))
+    add("Caramelos (Candy Corn)", RVal(player, "CandyCorn"))
+    add("Copos de nieve", RVal(gc, "Snowflakes"))
+    add("Bastones de caramelo", RVal(gc, "CandyCanes"))
+    add("Fichas alien", RVal(gc, "AlienTokens"))
+    add("Almas", RVal(player, "Souls"))
+    add("Medallas", RVal(player, "Medals"))
+    add("Tokens de intercambio", RVal(player, "TradeTokens"))
+    add("Puntos de clan", RVal(player, "ClanPoints"))
+    add("Karma bueno / malo", RVal(player, "goodKarma"), function(g)
+        return FormatNum(g) .. " / " .. FormatNum(RVal(player, "evilKarma") or 0)
+    end)
+    local cap = RVal(player, "maxPetCapacity")
+    if cap then lines[#lines + 1] = string.format("Mascotas: %d / %d", #GetAllPets(), cap) end
+    local ap = player:FindFirstChild("equippedPowerUp")
+    if ap and ap:IsA("ObjectValue") and ap.Value then lines[#lines + 1] = "Aura equipada: " .. ap.Value.Name end
+    local bt = player:FindFirstChild("boostTimersFolder")
+    if bt then
+        for _, b in ipairs(bt:GetChildren()) do
+            if b:IsA("ValueBase") then
+                local sec = math.max(0, math.floor(ToNum(b.Value)))
+                lines[#lines + 1] = string.format("Boost %s: %02d:%02d:%02d",
+                    b.Name, math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
+            end
+        end
+    end
+    return #lines > 0 and table.concat(lines, "\n") or "Sin datos todavía."
+end
+
+function RES.QuestText()
+    local q = player:FindFirstChild("Quests")
+    if not q then return "Sin misiones." end
+    local lines = {}
+    for _, group in ipairs(q:GetChildren()) do
+        lines[#lines + 1] = "== " .. group.Name .. " =="
+        for _, quest in ipairs(group:GetChildren()) do
+            local req = quest:FindFirstChild("requirements")
+            local rv = req and req:GetChildren()[1]
+            if rv and rv:IsA("ValueBase") then
+                local goal = ToNum(rv.Value)
+                local prog = rv:FindFirstChild("progress")
+                local p = prog and ToNum(prog.Value) or 0
+                lines[#lines + 1] = string.format("%s %s  %s/%s (%s)",
+                    p >= goal and "[x]" or "[ ]", quest.Name, FormatNum(p), FormatNum(goal), rv.Name)
+            end
+        end
+    end
+    return #lines > 0 and table.concat(lines, "\n") or "Sin misiones."
+end
+
+function RES.Tick() -- se llama cada segundo; refresca los paneles cada 3 s
+    local now = tick()
+    if now - RES.lastUi < 3 then return end
+    RES.lastUi = now
+    if RES.paragraph then
+        local t = RES.Text()
+        pcall(function() RES.paragraph:SetDesc(t) end)
+    end
+    if RES.qparagraph then
+        local t = RES.QuestText()
+        pcall(function() RES.qparagraph:SetDesc(t) end)
+    end
+end
+
+-- Regalos gratis: la GUI tiene gift1..gift8 (giftNumber 1-8) y el remote freeGiftClaimRemote.
+-- El formato exacto del llamado no está confirmado.
+local freeGiftThread = nil
+local function StartFreeGifts()
+    if freeGiftThread then return end
+    freeGiftThread = task.spawn(function()
+        while State.Alive and State.FreeGifts do
+            local r = RS:FindFirstChild("rEvents")
+            local rf = r and r:FindFirstChild("freeGiftClaimRemote")
+            if rf then
+                for i = 1, 8 do
+                    if not State.FreeGifts then break end
+                    pcall(function() rf:InvokeServer("claimGift", i) end)
+                    task.wait(0.3)
+                end
+            end
+            for _ = 1, 60 do -- reintenta cada 60 s
+                if not (State.Alive and State.FreeGifts) then break end
+                task.wait(1)
+            end
+        end
+        freeGiftThread = nil
+    end)
+end
+
+
+---------------- Destinos de teletransporte (Zero Degrees, portales, jugadores) ----------------
+-- Todo se lee del mapa en el momento (no hay coordenadas fijas). Usa:
+--   Workspace.ZeroDegreesGym (+ IceUpgrades) · Workspace.mapCrystalsFolder["Zero Degrees Crystal"]
+--   tags "Portal" (3) y "JoinEvent" (4)
+local DEST = { inst = {}, names = {}, sel = nil, plr = nil }
+
+function DEST.Pos(inst)
+    if not inst then return nil end
+    local p = PosOf(inst)
+    if p then return p end
+    local bp = inst:FindFirstChildWhichIsA("BasePart", true) -- Folder u otros sin pivote
+    return bp and bp.Position or nil
+end
+
+function DEST.Refresh()
+    DEST.inst, DEST.names = {}, {}
+    local function add(label, inst)
+        if inst and DEST.Pos(inst) then
+            DEST.inst[label] = inst
+            DEST.names[#DEST.names + 1] = label
+        end
+    end
+    -- Zero Degrees y sus puntos
+    local zg = Workspace:FindFirstChild("ZeroDegreesGym")
+    add("Zero Degrees Gym", zg)
+    if zg then
+        local ice = zg:FindFirstChild("IceUpgrades")
+        add("Zero Degrees: mejoras de hielo", ice)
+        add("Zero Degrees: vendedor", ice and ice:FindFirstChild("IceUpgrades_Shopkeeper_Group"))
+        add("Zero Degrees: portal de regreso", zg:FindFirstChild("ZD_FrostReturnPortal"))
+        local map = zg:FindFirstChild("Map")
+        add("Zero Degrees: centro", map and map:FindFirstChild("CenterPiece"))
+        add("Zero Degrees: gigante de hielo", map and map:FindFirstChild("FrostGiantInIce"))
+    end
+    -- un cristal por cada zona del mapa
+    local mc = Workspace:FindFirstChild("mapCrystalsFolder")
+    if mc then
+        for _, c in ipairs(mc:GetChildren()) do add("Cristal: " .. c.Name, c) end
+    end
+    -- otros gimnasios (nivel superior del Workspace con "Gym" en el nombre)
+    for _, c in ipairs(Workspace:GetChildren()) do
+        if c ~= zg and (c:IsA("Model") or c:IsA("Folder")) and string.find(string.lower(c.Name), "gym", 1, true) then
+            add("Gym: " .. c.Name, c)
+        end
+    end
+    -- arenas de boss
+    local ev = Workspace:FindFirstChild("Events")
+    local arena = ev and ev:FindFirstChild("BossArena")
+    if arena then
+        for _, c in ipairs(arena:GetChildren()) do
+            if c:IsA("Model") and string.find(string.lower(c.Name), "arena", 1, true) then
+                add("Boss: " .. c.Name, c)
+            end
+        end
+    end
+    -- puntos con tag
+    local TAGS = {
+        { "Portal", "Portal" }, { "JoinEvent", "Evento" }, { "Egg", "Huevo" },
+        { "PetEnchant", "Encantar mascotas" }, { "LimitedMountPodium", "Podio de monturas" },
+        { "InteractRewards", "Recompensas" }, { "TradePlazaDuelTable", "Mesa de duelo" },
+        { "ChristmasDuelPad", "Duelo navideño" }, { "BossArenaSpawn", "Spawn de arena" },
+        { "FireworkDispenser", "Fuegos artificiales" },
+    }
+    for _, t in ipairs(TAGS) do
+        local i = 0
+        for _, o in ipairs(CollectionService:GetTagged(t[1])) do
+            if o:IsDescendantOf(Workspace) then
+                i = i + 1
+                add(string.format("%s %d (%s)", t[2], i, o.Name), o)
+            end
+        end
+    end
+end
+
+function DEST.Go(inst)
+    local hrp = GetHRP()
+    local pos = inst and DEST.Pos(inst)
+    if not hrp or not pos then return Notify("Teleport", "Destino no disponible (puede no estar cargado aún).") end
+    hrp.CFrame = CFrame.new(pos + Vector3.new(0, 6, 0))
+    hrp.AssemblyLinearVelocity = Vector3.zero
+end
+
+function DEST.OpenIceUpgrades()
+    local zg = Workspace:FindFirstChild("ZeroDegreesGym")
+    local booth = zg and zg:FindFirstChild("IceUpgrades")
+    if not booth then return Notify("Zero Degrees", "No encontré IceUpgrades (¿está cargado el mapa?).") end
+    DEST.Go(booth)
+    task.wait(0.4)
+    local prompt = booth:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt and type(fireproximityprompt) == "function" then
+        pcall(fireproximityprompt, prompt)
+    else
+        Notify("Zero Degrees", "Ya estás junto a las mejoras; usa el botón de interacción.")
+    end
+end
+
+function DEST.PlayerNames()
+    local t = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then t[#t + 1] = p.Name end
+    end
+    return #t > 0 and t or { "(sin jugadores)" }
+end
+
+---------------- Cristales (cada zona tiene uno en Workspace.mapCrystalsFolder) ----------------
+-- openCrystalRemote:InvokeServer("openCrystal", nombre) — formato sin confirmar. GASTA GEMAS.
+local CRY = { thread = nil }
+
+function CRY.Names()
+    local t = {}
+    local mc = Workspace:FindFirstChild("mapCrystalsFolder")
+    if mc then
+        for _, c in ipairs(mc:GetChildren()) do t[#t + 1] = c.Name end
+    end
+    table.sort(t)
+    return #t > 0 and t or { "(sin cristales)" }
+end
+
+function CRY.Start()
+    if CRY.thread then return end
+    CRY.thread = task.spawn(function()
+        while State.Alive and State.AutoCrystal do
+            local r = RS:FindFirstChild("rEvents")
+            local rf = r and r:FindFirstChild("openCrystalRemote")
+            if rf and State.CrystalName then
+                pcall(function() rf:InvokeServer("openCrystal", State.CrystalName) end)
+            end
+            task.wait(0.3)
+        end
+        CRY.thread = nil
+    end)
+end
+
+---------------- FPS Boost por bloques / OLED / niebla / popups ----------------
+function EX.OptimizeObject(o)
+    if o:IsA("BasePart") then
+        if not EX.orig[o] then EX.orig[o] = { o.Material, o.CastShadow } end
+        o.Material = Enum.Material.SmoothPlastic
+        o.CastShadow = false
+    elseif o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Smoke") or o:IsA("Fire") or o:IsA("Sparkles") then
+        if not EX.orig[o] then EX.orig[o] = { o.Enabled } end
+        o.Enabled = false
+    end
+end
+
+function EX.RestoreBoost()
+    for o, v in pairs(EX.orig) do
+        if o.Parent then
+            pcall(function()
+                if o:IsA("BasePart") then
+                    o.Material = v[1]
+                    o.CastShadow = v[2]
+                else
+                    o.Enabled = v[1]
+                end
+            end)
+        end
+        EX.orig[o] = nil
+    end
+end
+
+function EX.FpsBoostStart()
+    if EX.boostThread or EX.boostConn then return end
+    EX.boostThread = task.spawn(function()
+        local list = Workspace:GetDescendants()
+        local i, total = 0, #list
+        while State.Alive and State.FpsBoost and i < total do
+            for _ = 1, 250 do -- 250 objetos por fotograma para no congelar el juego
+                i = i + 1
+                local o = list[i]
+                if not o then break end
+                if o.Parent then pcall(EX.OptimizeObject, o) end
+            end
+            task.wait()
+        end
+        if State.Alive and State.FpsBoost then
+            -- objetos que aparezcan después también se optimizan
+            EX.boostConn = Track(Workspace.DescendantAdded:Connect(function(o)
+                if State.FpsBoost then
+                    task.defer(function() pcall(EX.OptimizeObject, o) end)
+                end
+            end))
+        else
+            EX.RestoreBoost() -- se apagó mientras escaneaba
+        end
+        EX.boostThread = nil
+    end)
+end
+
+function EX.FpsBoostStop()
+    State.FpsBoost = false
+    if EX.boostConn then EX.boostConn:Disconnect(); EX.boostConn = nil end
+    EX.RestoreBoost()
+end
+
+function EX.SetOled(on)
+    pcall(function() RunService:Set3dRenderingEnabled(not on) end)
+end
+
+function EX.SetFog(on)
+    if on then
+        if not EX.fog then
+            EX.fog = { Lighting.FogStart, Lighting.FogEnd, {} }
+            for _, a in ipairs(Lighting:GetChildren()) do
+                if a:IsA("Atmosphere") then EX.fog[3][a] = a.Density end
+            end
+        end
+        Lighting.FogStart = 1e8
+        Lighting.FogEnd = 1e9
+        for a in pairs(EX.fog[3]) do a.Density = 0 end
+    elseif EX.fog then
+        Lighting.FogStart = EX.fog[1]
+        Lighting.FogEnd = EX.fog[2]
+        for a, d in pairs(EX.fog[3]) do
+            if a.Parent then a.Density = d end
+        end
+        EX.fog = nil
+    end
+end
+
+-- Escudo de popups: oculta los textos "+123 Strength / Durability / Agility"
+function EX.ShieldCheck(o)
+    if not State.PopupShield or not o:IsA("TextLabel") then return end
+    local t = string.lower(o.Text or "")
+    local hide = false
+    if string.find(t, "^%s*%+") then
+        for _, w in ipairs(EX.shieldWords) do
+            if string.find(t, w, 1, true) then hide = true; break end
+        end
+    end
+    if hide then
+        if not EX.shielded[o] then EX.shielded[o] = { o.Visible, o.TextTransparency } end
+        o.Visible = false
+        o.TextTransparency = 1
+    elseif EX.shielded[o] then
+        local v = EX.shielded[o]
+        o.Visible = v[1]
+        o.TextTransparency = v[2]
+        EX.shielded[o] = nil
+    end
+end
+
+function EX.ShieldStart()
+    if EX.shieldConn then return end
+    local pg = player:FindFirstChildOfClass("PlayerGui")
+    if not pg then return end
+    EX.shieldConn = Track(pg.DescendantAdded:Connect(function(o)
+        if not State.PopupShield then
+            if EX.shieldConn then EX.shieldConn:Disconnect(); EX.shieldConn = nil end
+            return
+        end
+        if o:IsA("TextLabel") then
+            task.defer(EX.ShieldCheck, o)
+            o:GetPropertyChangedSignal("Text"):Connect(function() EX.ShieldCheck(o) end)
+        end
+    end))
+end
+
+---------------- Congelar / anti-giro ----------------
+function EX.SetFreeze(on)
+    local hrp = GetHRP()
+    if hrp then pcall(function() hrp.Anchored = on and true or false end) end
+end
+
+function EX.GuardRebuild(char)
+    EX.c0 = {}
+    EX.joints = { char = char, list = {} }
+    for _, j in ipairs(char:GetDescendants()) do
+        if j:IsA("Motor6D") and (j.Name == "RootJoint" or j.Name == "Waist" or j.Name == "Neck") then
+            EX.c0[j] = j.C0
+            EX.joints.list[#EX.joints.list + 1] = j
+        end
+    end
+end
+
+function EX.GuardStart()
+    if EX.guardConn then return end
+    EX.guardConn = Track(RunService.Stepped:Connect(function()
+        if not State.Alive or not State.TwistGuard then
+            if EX.guardConn then EX.guardConn:Disconnect(); EX.guardConn = nil end
+            EX.joints = nil
+            return
+        end
+        local char = player.Character
+        if not char then return end
+        if not EX.joints or EX.joints.char ~= char then EX.GuardRebuild(char) end
+        for _, j in ipairs(EX.joints.list) do
+            local c0 = EX.c0[j]
+            if c0 and j.Parent and j.C0 ~= c0 then j.C0 = c0 end
+        end
+    end))
+end
+-- >>> FIN PARTE 4 (sigue la Parte 5) <<<
