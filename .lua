@@ -2342,9 +2342,9 @@ tema("Amarillo", "#facc15", "#2a2405", "#ffffff")
 local Window
 local okW, errW = pcall(function()
     Window = WindUI:CreateWindow({
-        Title = "Isaías Hub Priv v2",
+        Title = "💀Jean Hub Priv v1",
         Author = "Muscle Legends",
-        Folder = "IsaiasHubPriv",
+        Folder = "JeanHubPriv",
         Transparent = true,
         Theme = "Azul",
     })
