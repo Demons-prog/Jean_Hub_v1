@@ -1584,5 +1584,70 @@ local function CalcUpdate()
         CALC.t0 = tick()
     else
         if s and L.str and s > L.str then CALC.gain.str = CALC.gain.str + (s - L.str) end
-        if d and 
-    
+        if d and L.dur and d > L.dur then CALC.gain.dur = CALC.gain.dur + (d - L.dur) end
+        if r and L.reb and r > L.reb then CALC.gain.reb = CALC.gain.reb + (r - L.reb) end
+    end
+    L.str, L.dur, L.reb = s, d, r
+end
+
+local function CalcReset()
+    CALC.t0 = nil
+    CALC.last = {}
+    CALC.gain = { str = 0, dur = 0, reb = 0 }
+    CalcUpdate()
+    Notify("Calculadora", "Medición reiniciada.")
+end
+
+-- Devuelve filas { nombre, ganado, "Hora: x | Día: x | Semana: x | Mes: x" } o nil si aún mide
+local function CalcRows()
+    local elapsed = CALC.t0 and (tick() - CALC.t0) or 0
+    if elapsed < 10 then return nil, elapsed end
+    local rows = {}
+    local function add(name, gain, found)
+        if not found then
+            rows[#rows + 1] = { name, nil, "no encontrada en este juego" }
+            return
+        end
+        local rate = gain / elapsed
+        local parts = {}
+        for _, p in ipairs(CALC_PERIODS) do
+            parts[#parts + 1] = p[1] .. ": " .. CalcFmt(rate * p[2])
+        end
+        rows[#rows + 1] = { name, gain, table.concat(parts, " | ") }
+    end
+    add("Fuerza", CALC.gain.str, CALC.last.str ~= nil)
+    add("Durabilidad", CALC.gain.dur, CALC.last.dur ~= nil)
+    add("Renacimientos", CALC.gain.reb, CALC.last.reb ~= nil)
+    return rows, elapsed
+end
+
+local function CalcText()
+    local rows, elapsed = CalcRows()
+    if not rows then return "Midiendo... espera unos segundos." end
+    local lines = { "Tiempo medido: " .. CalcTime(elapsed) }
+    for _, r in ipairs(rows) do
+        lines[#lines + 1] = r[2] and string.format("%s (ganado: %s)", r[1], CalcFmt(r[2])) or r[1]
+        lines[#lines + 1] = "  " .. r[3]
+    end
+    return table.concat(lines, "\n")
+end
+
+local function CalcNotify()
+    local rows = CalcRows()
+    if not rows then return Notify("Calculadora", "Midiendo... espera unos segundos.") end
+    for _, r in ipairs(rows) do
+        Notify(r[1], (r[2] and ("Ganado: " .. CalcFmt(r[2]) .. "\n") or "") .. (r[3]:gsub(" | ", "\n")))
+    end
+end
+
+-- Se llama cada segundo; refresca el panel de la interfaz cada 2 s
+local function CalcTick()
+    CalcUpdate()
+    local now = tick()
+    if CALC.paragraph and now - CALC.lastUi >= 2 then
+        CALC.lastUi = now
+        local text = CalcText()
+        pcall(function() CALC.paragraph:SetDesc(text) end)
+    end
+end
+-- >>> FIN PARTE 3 (sigue la Parte 4) <<<
