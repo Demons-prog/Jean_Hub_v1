@@ -1240,7 +1240,7 @@ end
 -- Usa FormatNum (el string.format("%d") revienta con vidas enormes),
 -- se actualiza 10 veces/seg y se recrea al reaparecer.
 local healthGui = Instance.new("ScreenGui")
-healthGui.Name = "IsaiasHealthBars"
+healthGui.Name = "JeanHealthBars"
 healthGui.ResetOnSpawn = false
 healthGui.Parent = player:WaitForChild("PlayerGui")
 
