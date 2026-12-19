@@ -63,6 +63,7 @@ local State = {
     ToolName = "Weight", FastAttackTime = true, AttackTimeMs = 0, PunchAuto = true,
     InstantReps = false, FreeGifts = false, AutoCrystal = false, CrystalName = nil,
     BestPerk = nil, BestCount = 12,
+    BossUnknown = true, ChristmasMode = false, ChristmasAll = false,
 }
 
 local Connections = {}
@@ -543,7 +544,7 @@ end
 function BEST.EquipAura(perk, silent)
     local folder = player:FindFirstChild("powerUpsFolder")
     local ev = player:FindFirstChild("equipPowerUpEvent")
-  if not folder or not ev then return false end
+    if not folder or not ev then return false end
     local best, bestV = nil, 0
     local function consider(a)
         local v = BEST.Perk(a, perk)
@@ -840,10 +841,79 @@ local function OutsidePos(inst, fromPos)
     return center + dir * radius + Vector3.new(0, 3, 0)
 end
 
+-- === COINCIDENCIA DE BOSSES (flexible) ===
+-- El nombre real del modelo puede no ser exactamente "Boss1" / "Cookie Crusher". Se normaliza
+-- (minúsculas, sin espacios ni símbolos) y se compara con el nombre del modelo, sus atributos,
+-- el DisplayName del Humanoid y un texto de su GUI. Boss1..Boss5 también aceptan la rareza
+-- (common, rare, epic, legend, mythic) y RainbowBoss acepta "rainbow".
+local BOSSKEY = {
+    order = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan",
+        "RainbowBoss", "Boss1", "Boss2", "Boss3", "Boss4", "Boss5" },
+    alias = {
+        RainbowBoss = { "rainbowboss", "rainbow" },
+        Boss1 = { "boss1", "common" }, Boss2 = { "boss2", "rare" }, Boss3 = { "boss3", "epic" },
+        Boss4 = { "boss4", "legend" }, Boss5 = { "boss5", "mythic" },
+    },
+    ids = setmetatable({}, { __mode = "k" }), lastWarn = 0,
+}
+
+function BOSSKEY.Norm(str)
+    return string.lower((tostring(str or ""):gsub("[%s_%-%.]", "")))
+end
+
+function BOSSKEY.Ids(model)
+    local c = BOSSKEY.ids[model]
+    if c and os.clock() - c.t < 8 then return c.list end
+    local ids = { BOSSKEY.Norm(model.Name) }
+    for _, a in ipairs({ "DisplayName", "BossName", "Name" }) do
+        local v = model:GetAttribute(a)
+        if type(v) == "string" and v ~= "" then ids[#ids + 1] = BOSSKEY.Norm(v) end
+    end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if hum and hum.DisplayName ~= "" then ids[#ids + 1] = BOSSKEY.Norm(hum.DisplayName) end
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("TextLabel") then
+            local t = d.Text
+            if #t >= 3 and #t <= 32 and not t:find("[%d/]") then ids[#ids + 1] = BOSSKEY.Norm(t) end
+        end
+    end
+    BOSSKEY.ids[model] = { t = os.clock(), list = ids }
+    return ids
+end
+
+-- Devuelve la clave de selección (Boss1, RainbowBoss, "Cookie Crusher"...) o nil
+function BOSSKEY.KeyOf(model)
+    local ids = BOSSKEY.Ids(model)
+    for _, key in ipairs(BOSSKEY.order) do
+        for _, w in ipairs(BOSSKEY.alias[key] or { BOSSKEY.Norm(key) }) do
+            for _, id in ipairs(ids) do
+                if string.find(id, w, 1, true) then return key end
+            end
+        end
+    end
+    return nil
+end
+
+-- ¿Se ataca este boss? Devuelve (permitido, clave)
+function BOSSKEY.Allowed(model, fromXmasTag)
+    local key = BOSSKEY.KeyOf(model)
+    if key then return State.BossSelection[key] == true, key end
+    if fromXmasTag then -- boss navideño sin nombre reconocible: solo si elegiste "Todos"
+        return (State.ChristmasMode and State.ChristmasAll) and true or false, nil
+    end
+    -- boss de playa sin nombre reconocible: se ataca si el interruptor está activo
+    return (State.BossUnknown and not State.ChristmasMode) and true or false, nil
+end
+
 local function GetBossList()
     local list, seen = {}, {}
-    local function add(c)
-        if not seen[c] and State.BossSelection[c.Name] then
+    local function add(c, xmas, needBossLike)
+        if seen[c] then return end
+        if needBossLike and not (c:FindFirstChildOfClass("Humanoid") or c:FindFirstChild("stats")
+            or c:FindFirstChild("BossDamageHitbox", true)) then
+            return -- p. ej. Arena1/Arena2: son escenarios, no bosses
+        end
+        if (BOSSKEY.Allowed(c, xmas)) then
             seen[c] = true
             table.insert(list, c)
         end
@@ -852,12 +922,14 @@ local function GetBossList()
     local arena = ev and ev:FindFirstChild("BossArena")
     if arena then
         for _, c in ipairs(arena:GetChildren()) do
-            if c:IsA("Model") then add(c) end
+            if c:IsA("Model") then add(c, false, true) end
         end
     end
-    for _, c in ipairs(CollectionService:GetTagged("BossEventBoss")) do add(c) end
+    for _, c in ipairs(CollectionService:GetTagged("BossEventBoss")) do
+        if c:IsA("Model") then add(c, false, false) end
+    end
     for _, c in ipairs(CollectionService:GetTagged("ChristmasBoss")) do
-        if c:IsA("Model") then add(c) end
+        if c:IsA("Model") then add(c, true, false) end
     end
     return list
 end
@@ -934,7 +1006,9 @@ function BOSSN.Scan()
                 seen[m] = true
                 local nm = BOSSN.NameFrom(m)
                 if nm then BOSSN.found[m.Name] = nm end
-                lines[#lines + 1] = string.format("%s%s  [%s]", m.Name, nm and (" = " .. nm) or "", tag)
+                local allowed, key = BOSSKEY.Allowed(m, tag == "ChristmasBoss")
+                lines[#lines + 1] = string.format("%s%s [%s] → %s | %s", m.Name, nm and (" = " .. nm) or "", tag,
+                    key and ("coincide con " .. key) or "sin coincidencia", allowed and "SE ATACA" or "no se ataca")
             end
         end
     end
@@ -1031,7 +1105,14 @@ local function StartBossFarm()
                         if d < bestD then best = b; bestD = d end
                     end
                 end
-                if not best then return end
+                if not best then
+                    local now = os.clock()
+                    if now - BOSSKEY.lastWarn > 20 then
+                        BOSSKEY.lastWarn = now
+                        Notify("Bosses", "No hay bosses activos que coincidan con tu selección. Usa «Detectar bosses del servidor».")
+                    end
+                    return
+                end
                 local hb = best:FindFirstChild("BossDamageHitbox", true)
                 if not (hb and hb:IsA("BasePart")) then hb = MakeHitbox(best) end
                 if hb then AttackTarget(best, hb) end
@@ -1329,6 +1410,7 @@ function XMAS.ApplyTarget()
     for _, n in ipairs(XMAS.bosses) do
         State.BossSelection[n] = (XMAS.target == "Todos" or XMAS.target == n)
     end
+    State.ChristmasAll = (XMAS.target == "Todos")
 end
 
 function XMAS.StartBoss()
@@ -1340,6 +1422,7 @@ function XMAS.StartBoss()
     end
     XMAS.prevSel = {}
     for k, v in pairs(State.BossSelection) do XMAS.prevSel[k] = v end
+    State.ChristmasMode = true
     XMAS.ApplyTarget()
     XMAS.ownsFarm = not State.AutoFarmBoss
     State.AutoChristmasBoss = true
@@ -1348,6 +1431,7 @@ end
 
 function XMAS.StopBoss()
     XMAS.wantBoss = false
+    State.ChristmasMode, State.ChristmasAll = false, false
     State.AutoChristmasBoss = false
     if XMAS.prevSel then
         for k, v in pairs(XMAS.prevSel) do State.BossSelection[k] = v end
@@ -1537,7 +1621,8 @@ local function RebirthReport()
     Notify("Renas", string.format("Total: %s | Ganadas: %s | %s/hora | Ping: %s ms | FPS: %d",
         FormatNum(reb), FormatNum(gained), FormatNum(gained / hours), tostring(math.floor(Perf.Ping or 0)), Perf.Fps))
 end
-
+-- >>> FIN PARTE 3 (sigue la Parte 4) <<<
+-- >>> PARTE 4/6 <<<
 -- === CALCULADORA (fuerza / durabilidad / renacimientos) ===
 -- Mide lo ganado desde que cargó el script (o desde "Reiniciar medición") y lo
 -- proyecta por hora, día, semana y mes (mes = 30 días). Solo cuenta aumentos:
@@ -1650,8 +1735,7 @@ local function CalcTick()
         pcall(function() CALC.paragraph:SetDesc(text) end)
     end
 end
--- >>> FIN PARTE 3 (sigue la Parte 4) <<<
--- >>> PARTE 4/6 <<<
+
 -- === EXTRAS: rendimiento, FPS boost, vuelo, tamaño, anti-ragdoll, escáner ===
 local EX = {
     perf = { dts = {}, n = 0, peak = 0, pings = {}, lastUi = 0 },
@@ -2117,7 +2201,8 @@ function EX.ShieldStart()
         end
     end))
 end
-
+-- >>> FIN PARTE 4 (sigue la Parte 5) <<<
+-- >>> PARTE 5/6 <<<
 ---------------- Congelar / anti-giro ----------------
 function EX.SetFreeze(on)
     local hrp = GetHRP()
@@ -2152,8 +2237,7 @@ function EX.GuardStart()
         end
     end))
 end
--- >>> FIN PARTE 4 (sigue la Parte 5) <<<
--- >>> PARTE 5/6 <<<
+
 ---------------- Vuelo ----------------
 function EX.FlyStop()
     State.Fly = false
@@ -2742,6 +2826,7 @@ if Window then
         for _, n in ipairs(XMAS_LIST) do
             Sw(tabBoss, "Atacar " .. BOSSN.Label(n), false, function(e) State.BossSelection[n] = e end)
         end
+        Sw(tabBoss, "Atacar bosses de playa con nombre no reconocido", true, function(e) State.BossUnknown = e end)
         Sw(tabBoss, "Teletransportar detrás del boss", false, function(e) State.BossBehind = e end)
         Sld(tabBoss, "Tamaño del hitbox", 12, 60, 12, function(v) State.BossHitbox = v end)
         SafeCall(function()
