@@ -55,7 +55,7 @@ local State = {
     -- extras
     BossBehind = false, BossHitbox = 12,
     PunchTurbo = false, PunchBurst = nil, PunchFreeze = false, TwistGuard = false, KillTurbo = false,
-    RepBatch = 60, RepDelay = 0.03,
+    RepBatch = 40, RepDelay = 0, RepAuto = true,
     RebirthTargetEnabled = false, RebirthTargetValue = 0,
     FpsBoost = false, OledSaver = false, FogRemoved = false, PopupShield = false,
     Fly = false, FlySpeed = 80, WaterWalk = false, AntiRagdoll = false, AntiFling = false,
@@ -297,57 +297,71 @@ end
 local frames = 0
 Track(RunService.Heartbeat:Connect(function() frames = frames + 1 end))
 
--- === AUTO REP ===
+-- === AUTO REP (por fotograma: Heartbeat + Stepped) ===
+-- Antes: lotes de 55-100 reps cada 0.01-0.05 s. Ahora cada modo dispara un lote en CADA fotograma
+-- (2 veces por fotograma) y el tamaño se auto-ajusta según el ping: sube mientras la conexión
+-- aguanta y baja si empieza a lagear, así va lo más rápido que permita tu conexión.
+-- Nunca se detiene solo: solo se pausa con ping >= 5000 ms y se reanuda al bajar a 500 ms o menos.
 local REP_MODES = {
-    normal = { batch = 55,  delay = 0.05 },
-    fast   = { batch = 100, delay = 0.05 },
-    ultra  = { batch = 100, delay = 0.01 },
+    normal = { batch = 20 },
+    fast   = { batch = 50 },
+    ultra  = { batch = 150 },
 }
+local RepS = { conns = {}, f = 1, nextPing = 0, paused = false, last = 0 }
 
-local repThread = nil
 local function StopAutoRep()
     State.AutoRepFarm = false
     Perf.Lag = false
-    if repThread then
-        pcall(task.cancel, repThread)
-        repThread = nil
+    RepS.paused = false
+    for i = #RepS.conns, 1, -1 do
+        pcall(function() RepS.conns[i]:Disconnect() end)
+        RepS.conns[i] = nil
     end
 end
 
-local function StartAutoRep()
-    if repThread then pcall(task.cancel, repThread); repThread = nil end
-    State.AutoRepFarm = true
-    repThread = task.spawn(function()
-        -- Nunca se detiene por sí solo (Normal / Fast / Ultra / Custom): solo se pausa si el
-        -- ping llega a 5000 ms y se reanuda en cuanto baja a 500 ms o menos.
-        local nextPing, paused = 0, false
-        while State.Alive and State.AutoRepFarm do
-            local ok = pcall(function()
-                local now = os.clock()
-                if now >= nextPing then
-                    nextPing = now + 0.5
-                    local p = ReadPing() or 0
-                    if not paused and p >= 5000 then
-                        paused = true
-                        Notify("Auto Rep", "Ping de " .. math.floor(p) .. " ms: pausado hasta que baje a 500 ms.")
-                    elseif paused and p <= 500 then
-                        paused = false
-                        Notify("Auto Rep", "Ping normalizado: farmeo reanudado.")
-                    end
-                    Perf.Lag = paused
-                end
-                if paused then
-                    task.wait(0.5)
-                else
-                    local m = (State.RepMode == "custom") and { batch = State.RepBatch, delay = State.RepDelay }
-                        or REP_MODES[State.RepMode] or REP_MODES.normal
-                    FireRep(m.batch)
-                    task.wait(m.delay)
-                end
-            end)
-            if not ok then task.wait(0.1) end -- si algo falla, sigue en el siguiente ciclo
+local function RepStep()
+    if not State.Alive or not State.AutoRepFarm then
+        return StopAutoRep()
+    end
+    pcall(function()
+        local now = os.clock()
+        if now >= RepS.nextPing then
+            RepS.nextPing = now + 0.5
+            local p = ReadPing() or 0
+            if not RepS.paused and p >= 5000 then
+                RepS.paused = true
+                Notify("Auto Rep", "Ping de " .. math.floor(p) .. " ms: pausado hasta que baje a 500 ms.")
+            elseif RepS.paused and p <= 500 then
+                RepS.paused = false
+                Notify("Auto Rep", "Ping normalizado: farmeo reanudado.")
+            end
+            Perf.Lag = RepS.paused
+            if State.RepAuto and not RepS.paused then
+                if p < 150 then RepS.f = math.min(1, RepS.f * 1.15 + 0.02)
+                elseif p > 350 then RepS.f = math.max(0.03, RepS.f * 0.7) end
+            end
         end
+        if RepS.paused then return end
+        local cap, gap
+        if State.RepMode == "custom" then
+            cap, gap = State.RepBatch, State.RepDelay
+        else
+            cap, gap = (REP_MODES[State.RepMode] or REP_MODES.normal).batch, 0
+        end
+        if gap > 0 and now - RepS.last < gap then return end
+        RepS.last = now
+        local n = State.RepAuto and math.floor(cap * RepS.f) or cap
+        FireRep(math.max(1, n))
     end)
+end
+
+local function StartAutoRep()
+    StopAutoRep() -- evita conexiones duplicadas
+    State.AutoRepFarm = true
+    RepS.f = 0.2 -- arranca suave y sube
+    RepS.paused, RepS.nextPing, RepS.last = false, 0, 0
+    RepS.conns[1] = Track(RunService.Heartbeat:Connect(RepStep))
+    RepS.conns[2] = Track(RunService.Stepped:Connect(RepStep))
 end
 
 -- === PETS ===
@@ -854,7 +868,7 @@ local BOSSKEY = {
         Boss1 = { "boss1", "common" }, Boss2 = { "boss2", "rare" }, Boss3 = { "boss3", "epic" },
         Boss4 = { "boss4", "legend" }, Boss5 = { "boss5", "mythic" },
     },
-    ids = setmetatable({}, { __mode = "k" }), lastWarn = 0,
+    ids = setmetatable({}, { __mode = "k" }), lastWarn = 0, idle = false,
 }
 
 function BOSSKEY.Norm(str)
@@ -1075,7 +1089,7 @@ local function ClaimChest(boss, prompt, part)
     for _ = 1, 6 do
         if not State.AutoFarmBoss or not boss.Parent then break end
         local ok = false
-        if prompt and prompt.Parent and type(fireproximityprompt) == "function" then ok = pcall(fireproximityprompt, prompt) end
+        if prompt and prompt.Parent and type(fireproximityprompt) == "function" then ok = pcall(fireproximitypromp, prompt) end
         if not ok then
             pcall(function()
                 VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
@@ -1092,6 +1106,7 @@ local function StartBossFarm()
     State.AutoFarmBoss = true
     task.spawn(function()
         while State.Alive and State.AutoFarmBoss do
+            BOSSKEY.idle = false
             pcall(function()
                 local chest, prompt, part = FindChest()
                 if chest and part then ClaimChest(chest, prompt, part); return end
@@ -1106,8 +1121,9 @@ local function StartBossFarm()
                     end
                 end
                 if not best then
+                    BOSSKEY.idle = true -- esperando que aparezca: revisa 4 veces por segundo, no 50
                     local now = os.clock()
-                    if now - BOSSKEY.lastWarn > 20 then
+                    if not State.ChristmasMode and now - BOSSKEY.lastWarn > 20 then
                         BOSSKEY.lastWarn = now
                         Notify("Bosses", "No hay bosses activos que coincidan con tu selección. Usa «Detectar bosses del servidor».")
                     end
@@ -1117,7 +1133,7 @@ local function StartBossFarm()
                 if not (hb and hb:IsA("BasePart")) then hb = MakeHitbox(best) end
                 if hb then AttackTarget(best, hb) end
             end)
-            task.wait(0.02)
+            task.wait(BOSSKEY.idle and 0.25 or 0.02)
         end
     end)
 end
@@ -1140,7 +1156,7 @@ local function DoRebirthLoop(flagKey, usePacks, fast)
             task.wait(fast and 0.1 or 0.5)
             local need = GetRequiredStrength(select(2, GetStats()))
             while GetStats() < need and State[flagKey] do
-                FireRep(fast and 100 or 31)
+                FireRep(fast and 250 or 80)
                 task.wait(fast and 0.01 or 0.05)
             end
             if not State[flagKey] then break end
@@ -1403,6 +1419,31 @@ function XMAS.StopSpots()
 end
 
 -- Boss: usa el Auto Farm de bosses con SOLO los 5 bosses navideños
+-- Armado: aunque el boss no esté, cuando aparezca (o reaparezca tras morir) se detecta al instante,
+-- avisa y se asegura de que el farm de bosses siga corriendo para teletransportarte a matarlo.
+function XMAS.Arm()
+    if XMAS.armConns then return end
+    XMAS.armConns = {}
+    for _, tag in ipairs({ "ChristmasBoss", "BossEventBoss" }) do
+        XMAS.armConns[#XMAS.armConns + 1] = Track(CollectionService:GetInstanceAddedSignal(tag):Connect(function(inst)
+            if not (State.ChristmasMode and inst:IsA("Model")) then return end
+            task.wait(0.5) -- deja que carguen sus partes
+            BOSSKEY.ids[inst] = nil
+            if (BOSSKEY.Allowed(inst, tag == "ChristmasBoss")) then
+                Notify("Navidad", "Apareció «" .. inst.Name .. "»: yendo a atacarlo.")
+                if not State.AutoFarmBoss then StartBossFarm() end
+            end
+        end))
+    end
+end
+
+function XMAS.Disarm()
+    if XMAS.armConns then
+        for _, c in ipairs(XMAS.armConns) do pcall(function() c:Disconnect() end) end
+        XMAS.armConns = nil
+    end
+end
+
 -- Aplica el boss elegido ("Todos" o uno solo). Los bosses de playa quedan apagados,
 -- así que NO te teletransporta a ningún otro boss que no hayas elegido.
 function XMAS.ApplyTarget()
@@ -1427,10 +1468,15 @@ function XMAS.StartBoss()
     XMAS.ownsFarm = not State.AutoFarmBoss
     State.AutoChristmasBoss = true
     StartBossFarm()
+    XMAS.Arm()
+    if #GetBossList() == 0 then
+        Notify("Navidad", "Armado: cuando aparezca el boss elegido te teletransporto a atacarlo.")
+    end
 end
 
 function XMAS.StopBoss()
     XMAS.wantBoss = false
+    XMAS.Disarm()
     State.ChristmasMode, State.ChristmasAll = false, false
     State.AutoChristmasBoss = false
     if XMAS.prevSel then
@@ -1624,104 +1670,124 @@ end
 -- >>> FIN PARTE 3 (sigue la Parte 4) <<<
 -- >>> PARTE 4/6 <<<
 -- === CALCULADORA (fuerza / durabilidad / renacimientos) ===
--- Mide lo ganado desde que cargó el script (o desde "Reiniciar medición") y lo
--- proyecta por hora, día, semana y mes (mes = 30 días). Solo cuenta aumentos:
--- al renacer, fuerza y durabilidad bajan y esa caída no se resta.
-local CALC = { t0 = nil, last = {}, gain = { str = 0, dur = 0, reb = 0 }, paragraph = nil, lastUi = 0 }
-local CALC_PERIODS = { { "Hora", 3600 }, { "Día", 86400 }, { "Semana", 604800 }, { "Mes", 2592000 } }
+-- Cantidades REALES: valor actual completo (con separadores de miles) y lo ganado desde que
+-- empezó la medición, sumando cada subida exacta del valor (evento Changed, no por muestreo).
+-- Al renacer, fuerza y durabilidad bajan: esa caída no se resta. Proyecta por hora/día/semana/mes.
+local CALC = {
+    t0 = nil, cur = {}, gain = { str = 0, dur = 0, reb = 0 }, hooked = {}, paragraph = nil, lastUi = 0,
+    stats = { { "str", "Fuerza", "Strength" }, { "dur", "Durabilidad", "Durability" }, { "reb", "Renacimientos", "Rebirths" } },
+    periods = { { "Hora", 3600 }, { "Día", 86400 }, { "Semana", 604800 }, { "Mes", 2592000 } },
+}
 
--- Busca un valor numérico por nombre en leaderstats y en el jugador
-local function FindStatValue(name)
+-- 1634292689097929 -> "1,634,292,689,097,929"
+function CALC.Full(n)
+    if type(n) ~= "number" or n ~= n then return "0" end
+    if n == math.huge then return "inf" end
+    local digits = string.format("%.0f", math.abs(n))
+    local out = digits:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    out = out:gsub("^,", "")
+    return (n < 0 and "-" or "") .. out
+end
+
+function CALC.Fmt(v) -- cifras pequeñas con decimal, grandes abreviadas
+    if v >= 1000 then return FormatNum(v) end
+    local str = string.format("%.1f", v)
+    if str:sub(-2) == ".0" then str = str:sub(1, -3) end
+    return str
+end
+
+function CALC.Time(sec)
+    sec = math.floor(sec)
+    return string.format("%dh %02dm %02ds", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
+end
+
+-- Busca el valor por nombre en leaderstats y en el jugador
+function CALC.Find(name)
     local holders = { player:FindFirstChild("leaderstats"), player }
-    for _, holder in ipairs(holders) do
-        local v = holder and holder:FindFirstChild(name)
-        if v and v:IsA("ValueBase") then return ToNum(v.Value) end
+    for _, h in ipairs(holders) do
+        local v = h and h:FindFirstChild(name)
+        if v and v:IsA("ValueBase") then return v end
     end
     local low = string.lower(name)
-    for _, holder in ipairs(holders) do
-        if holder then
-            for _, c in ipairs(holder:GetChildren()) do
-                if c:IsA("ValueBase") and string.find(string.lower(c.Name), low, 1, true) then
-                    return ToNum(c.Value)
-                end
+    for _, h in ipairs(holders) do
+        if h then
+            for _, c in ipairs(h:GetChildren()) do
+                if c:IsA("ValueBase") and string.find(string.lower(c.Name), low, 1, true) then return c end
             end
         end
     end
     return nil
 end
 
-local function CalcFmt(v)
-    if v >= 1000 then return FormatNum(v) end
-    local s = string.format("%.1f", v)
-    if s:sub(-2) == ".0" then s = s:sub(1, -3) end
-    return s
-end
-
-local function CalcTime(sec)
-    sec = math.floor(sec)
-    return string.format("%dh %02dm %02ds", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
+-- Engancha el valor: cada subida se suma exacta (sin perder lo ganado justo antes de un renacer)
+function CALC.Hook(key, obj)
+    if CALC.hooked[key] == obj then return end
+    CALC.hooked[key] = obj
+    CALC.cur[key] = ToNum(obj.Value)
+    Track(obj:GetPropertyChangedSignal("Value"):Connect(function()
+        local v = ToNum(obj.Value)
+        local last = CALC.cur[key]
+        if last and v > last and CALC.t0 then CALC.gain[key] = CALC.gain[key] + (v - last) end
+        CALC.cur[key] = v
+    end))
 end
 
 local function CalcUpdate()
-    local s, d, r = FindStatValue("Strength"), FindStatValue("Durability"), FindStatValue("Rebirths")
-    local L = CALC.last
-    if not CALC.t0 then
-        CALC.t0 = tick()
-    else
-        if s and L.str and s > L.str then CALC.gain.str = CALC.gain.str + (s - L.str) end
-        if d and L.dur and d > L.dur then CALC.gain.dur = CALC.gain.dur + (d - L.dur) end
-        if r and L.reb and r > L.reb then CALC.gain.reb = CALC.gain.reb + (r - L.reb) end
+    if not CALC.t0 then CALC.t0 = tick() end
+    for _, st in ipairs(CALC.stats) do
+        local obj = CALC.hooked[st[1]]
+        if not obj or not obj.Parent then
+            local o = CALC.Find(st[3])
+            if o then CALC.Hook(st[1], o) end
+            obj = CALC.hooked[st[1]]
+        end
+        if obj then CALC.cur[st[1]] = ToNum(obj.Value) end
     end
-    L.str, L.dur, L.reb = s, d, r
 end
 
 local function CalcReset()
-    CALC.t0 = nil
-    CALC.last = {}
     CALC.gain = { str = 0, dur = 0, reb = 0 }
+    CALC.t0 = tick()
     CalcUpdate()
     Notify("Calculadora", "Medición reiniciada.")
 end
 
--- Devuelve filas { nombre, ganado, "Hora: x | Día: x | Semana: x | Mes: x" } o nil si aún mide
-local function CalcRows()
-    local elapsed = CALC.t0 and (tick() - CALC.t0) or 0
-    if elapsed < 10 then return nil, elapsed end
-    local rows = {}
-    local function add(name, gain, found)
-        if not found then
-            rows[#rows + 1] = { name, nil, "no encontrada en este juego" }
-            return
-        end
-        local rate = gain / elapsed
-        local parts = {}
-        for _, p in ipairs(CALC_PERIODS) do
-            parts[#parts + 1] = p[1] .. ": " .. CalcFmt(rate * p[2])
-        end
-        rows[#rows + 1] = { name, gain, table.concat(parts, " | ") }
-    end
-    add("Fuerza", CALC.gain.str, CALC.last.str ~= nil)
-    add("Durabilidad", CALC.gain.dur, CALC.last.dur ~= nil)
-    add("Renacimientos", CALC.gain.reb, CALC.last.reb ~= nil)
-    return rows, elapsed
-end
-
 local function CalcText()
-    local rows, elapsed = CalcRows()
-    if not rows then return "Midiendo... espera unos segundos." end
-    local lines = { "Tiempo medido: " .. CalcTime(elapsed) }
-    for _, r in ipairs(rows) do
-        lines[#lines + 1] = r[2] and string.format("%s (ganado: %s)", r[1], CalcFmt(r[2])) or r[1]
-        lines[#lines + 1] = "  " .. r[3]
+    local elapsed = CALC.t0 and (tick() - CALC.t0) or 0
+    local lines = { "Tiempo medido: " .. CALC.Time(elapsed) }
+    for _, st in ipairs(CALC.stats) do
+        local cur = CALC.cur[st[1]]
+        if cur == nil then
+            lines[#lines + 1] = st[2] .. ": no encontrada en este juego"
+        else
+            local gain = CALC.gain[st[1]]
+            lines[#lines + 1] = string.format("%s: %s (%s)", st[2], CALC.Full(cur), FormatNum(cur))
+            lines[#lines + 1] = string.format("  Ganado: %s (%s)", CALC.Full(gain), FormatNum(gain))
+            if elapsed >= 10 then
+                local rate = gain / elapsed
+                local parts = {}
+                for _, p in ipairs(CALC.periods) do parts[#parts + 1] = p[1] .. ": " .. CALC.Fmt(rate * p[2]) end
+                lines[#lines + 1] = "  " .. table.concat(parts, " | ")
+            else
+                lines[#lines + 1] = "  Midiendo..."
+            end
+        end
     end
     return table.concat(lines, "\n")
 end
 
 local function CalcNotify()
-    local rows = CalcRows()
-    if not rows then return Notify("Calculadora", "Midiendo... espera unos segundos.") end
-    for _, r in ipairs(rows) do
-        Notify(r[1], (r[2] and ("Ganado: " .. CalcFmt(r[2]) .. "\n") or "") .. (r[3]:gsub(" | ", "\n")))
+    local elapsed = CALC.t0 and (tick() - CALC.t0) or 0
+    if elapsed < 10 then return Notify("Calculadora", "Midiendo... espera unos segundos.") end
+    for _, st in ipairs(CALC.stats) do
+        local cur = CALC.cur[st[1]]
+        if cur ~= nil then
+            local gain = CALC.gain[st[1]]
+            local rate = gain / elapsed
+            local parts = {}
+            for _, p in ipairs(CALC.periods) do parts[#parts + 1] = p[1] .. ": " .. CALC.Fmt(rate * p[2]) end
+            Notify(st[2], "Actual: " .. FormatNum(cur) .. "\nGanado: " .. FormatNum(gain) .. "\n" .. table.concat(parts, "\n"))
+        end
     end
 end
 
@@ -1729,7 +1795,7 @@ end
 local function CalcTick()
     CalcUpdate()
     local now = tick()
-    if CALC.paragraph and now - CALC.lastUi >= 2 then
+    if CALC.paragraph and now - CALC.lastUi >= 0.9 then -- cada ~1 segundo
         CALC.lastUi = now
         local text = CalcText()
         pcall(function() CALC.paragraph:SetDesc(text) end)
@@ -1845,10 +1911,11 @@ function RES.Text()
     local function add(label, v, fmt)
         if v ~= nil then lines[#lines + 1] = label .. ": " .. (fmt and fmt(v) or FormatNum(v)) end
     end
-    add("Fuerza", RVal(ls, "Strength"))
-    add("Durabilidad", RVal(player, "Durability"))
-    add("Agilidad", RVal(player, "Agility"))
-    add("Renacimientos", RVal(ls, "Rebirths"))
+    local function both(v) return CALC.Full(v) .. " (" .. FormatNum(v) .. ")" end
+    add("Fuerza", RVal(ls, "Strength"), both)
+    add("Durabilidad", RVal(player, "Durability"), both)
+    add("Agilidad", RVal(player, "Agility"), both)
+    add("Renacimientos", RVal(ls, "Rebirths"), both)
     add("Multiplicador de renas", RVal(player, "rebirthMultiplier"))
     add("Tokens de renacer", RVal(player, "RebirthTokens"))
     add("Kills", RVal(ls, "Kills"))
@@ -2671,8 +2738,9 @@ if Window then
         Drop(tabFarm, "Velocidad de Reps", { "Normal", "Fast", "Ultra", "Custom" }, "Normal", function(o)
             State.RepMode = (o == "Fast" and "fast") or (o == "Ultra" and "ultra") or (o == "Custom" and "custom") or "normal"
         end)
-        Sld(tabFarm, "Custom: reps por ciclo", 10, 200, 60, function(v) State.RepBatch = v end)
-        Sld(tabFarm, "Custom: pausa (ms)", 5, 200, 30, function(v) State.RepDelay = v / 1000 end)
+        Sld(tabFarm, "Custom: reps por disparo", 1, 500, 40, function(v) State.RepBatch = v end)
+        Sld(tabFarm, "Custom: pausa entre disparos (ms, 0 = cada fotograma)", 0, 200, 0, function(v) State.RepDelay = v / 1000 end)
+        Sw(tabFarm, "Auto-ajuste por ping (sube y baja la velocidad solo)", true, function(e) State.RepAuto = e end)
         Drop(tabFarm, "Ejercicio / herramienta", { "Auto", "Weight", "Pushups", "Situps", "Handstands" }, "Weight", function(o)
             State.ToolName = o
         end)
@@ -2718,7 +2786,8 @@ if Window then
         Sw(tabReb, "Detener al llegar a la meta", false, function(e) State.RebirthTargetEnabled = e end)
         Inp(tabReb, "Meta de renacimientos", "ej: 5000 o 2.5K", function(txt) State.RebirthTargetValue = ToNum(txt) end)
     end
-
+-- >>> FIN PARTE 5 (sigue la Parte 6) <<<
+-- >>> PARTE 6/6 <<<
     ------------------------------------------------------------------
     -- PETS
     ------------------------------------------------------------------
@@ -2748,8 +2817,7 @@ if Window then
             task.spawn(BEST.EquipAura, "momentumGainPercent")
         end)
     end
--- >>> FIN PARTE 5 (sigue la Parte 6) <<<
--- >>> PARTE 6/6 <<<
+
     ------------------------------------------------------------------
     -- PACK DEL CAOS
     ------------------------------------------------------------------
