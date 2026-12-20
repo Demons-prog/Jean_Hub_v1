@@ -2,7 +2,7 @@
 --==================================================
 -- JEAN HUB PRIV v1 (WINDUI) - Completo y corregido
 -- UI: WindUI | Créditos: Jean
--- Pega las 5 partes EN ORDEN, una debajo de otra, en un solo archivo.
+-- Pega las 6 partes EN ORDEN, una debajo de otra, en un solo archivo.
 --==================================================
 
 local env = (getgenv and getgenv()) or _G
@@ -25,6 +25,9 @@ local player = Players.LocalPlayer
 local MUSCLE_LEGENDS_PLACE_ID = 3623096087
 
 if game.PlaceId ~= MUSCLE_LEGENDS_PLACE_ID then
+    pcall(function()
+        StarterGui:SetCore("SendNotification", { Title = "Jean Hub", Text = "Solo funciona en Muscle Legends (PlaceId " .. MUSCLE_LEGENDS_PLACE_ID .. "). Estás en " .. game.PlaceId .. ".", Duration = 10 })
+    end)
     return warn("[Hub] Solo funciona en Muscle Legends.")
 end
 
@@ -69,16 +72,46 @@ local State = {
 local Connections = {}
 local function Track(c) table.insert(Connections, c); return c end
 
--- === CARGAR WINDUI ===
-local WindUI
-do
-    local ok, lib = pcall(function()
-        return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
-    end)
-    if ok and lib then WindUI = lib end
+-- === CARGAR WINDUI (con reintentos, alternativas y aviso visible si falla) ===
+local function Fetch(url)
+    local ok, body = pcall(function() return game:HttpGet(url) end)
+    if ok and type(body) == "string" and #body > 100 then return body end
+    local req = (syn and syn.request) or http_request or request
+    if req then
+        local ok2, res = pcall(req, { Url = url, Method = "GET" })
+        if ok2 and type(res) == "table" and type(res.Body) == "string" and #res.Body > 100 then return res.Body end
+    end
+    return nil
+end
+
+local WindUI, windErr
+for attempt = 1, 2 do
+    for _, url in ipairs({
+        "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+    }) do
+        local body = Fetch(url)
+        if body then
+            local fn, e = loadstring(body)
+            if fn then
+                local ok, lib = pcall(fn)
+                if ok and lib then WindUI = lib; break end
+                windErr = tostring(lib)
+            else
+                windErr = tostring(e)
+            end
+        else
+            windErr = "sin respuesta de " .. url
+        end
+    end
+    if WindUI then break end
+    task.wait(1)
 end
 if not WindUI then
-    return warn("[Hub] No se pudo cargar WindUI.")
+    pcall(function()
+        StarterGui:SetCore("SendNotification", { Title = "Jean Hub", Text = "No se pudo cargar la interfaz (WindUI): " .. tostring(windErr), Duration = 12 })
+    end)
+    return warn("[Hub] No se pudo cargar WindUI: " .. tostring(windErr))
 end
 
 local function Notify(titulo, texto)
@@ -1015,7 +1048,7 @@ end
 
 function BOSSKEY.Ids(model)
     local c = BOSSKEY.ids[model]
-    if c and os.clock() - c.t < 8 then return c.list end
+    if c and os.clock() - c.t < 1 then return c.list end
     local ids = { BOSSKEY.Norm(model.Name) }
     for _, a in ipairs({ "DisplayName", "BossName", "Name" }) do
         local v = model:GetAttribute(a)
@@ -1055,6 +1088,44 @@ function BOSSKEY.Allowed(model, fromXmasTag)
     end
     -- boss de playa sin nombre reconocible: se ataca si el interruptor está activo
     return (State.BossUnknown and not State.ChristmasMode) and true or false, nil
+end
+
+-- Vigilancia: detecta al instante cuando aparece (o reaparece) un boss y despierta el farm,
+-- sin esperar al siguiente ciclo. Se activa mientras el Auto Farm de bosses está encendido.
+BOSSKEY.wake = false
+function BOSSKEY.Watch()
+    if BOSSKEY.conns then return end
+    BOSSKEY.conns = {}
+    local function onNew(inst, tag)
+        if not inst:IsA("Model") then return end
+        BOSSKEY.wake = true
+        task.wait(0.3) -- deja que carguen sus partes
+        BOSSKEY.ids[inst] = nil
+        BOSSKEY.wake = true
+        if tag == "arena" and not (inst:FindFirstChildOfClass("Humanoid") or inst:FindFirstChild("stats")
+            or inst:FindFirstChild("BossDamageHitbox", true)) then
+            return -- escenario de la arena, no un boss
+        end
+        if (BOSSKEY.Allowed(inst, tag == "ChristmasBoss")) then
+            Notify("Bosses", "Apareció «" .. inst.Name .. "»: yendo a atacarlo.")
+        end
+    end
+    for _, tag in ipairs({ "BossEventBoss", "ChristmasBoss" }) do
+        BOSSKEY.conns[#BOSSKEY.conns + 1] = Track(
+            CollectionService:GetInstanceAddedSignal(tag):Connect(function(inst) onNew(inst, tag) end))
+    end
+    local ev = Workspace:FindFirstChild("Events")
+    local arena = ev and ev:FindFirstChild("BossArena")
+    if arena then
+        BOSSKEY.conns[#BOSSKEY.conns + 1] = Track(arena.ChildAdded:Connect(function(inst) onNew(inst, "arena") end))
+    end
+end
+
+function BOSSKEY.Unwatch()
+    if BOSSKEY.conns then
+        for _, c in ipairs(BOSSKEY.conns) do pcall(function() c:Disconnect() end) end
+        BOSSKEY.conns = nil
+    end
 end
 
 local function GetBossList()
@@ -1111,7 +1182,8 @@ local function MakeHitbox(boss)
     hb.Parent = boss
     return hb
 end
-
+-- >>> FIN PARTE 2 (sigue la Parte 3) <<<
+-- >>> PARTE 3/6 <<<
 -- === NOMBRES DE BOSSES ===
 -- Navidad: los 5 nombres reales del evento. Playa: el juego los llama Boss1..Boss5 y RainbowBoss
 -- en el código; si conoces el nombre completo de cada uno, escríbelo aquí a la derecha.
@@ -1167,8 +1239,7 @@ function BOSSN.Scan()
     local text = #lines > 0 and table.concat(lines, "\n") or "No hay bosses activos ahora mismo."
     if BOSSN.paragraph then pcall(function() BOSSN.paragraph:SetDesc(text) end) else Notify("Bosses", text) end
 end
--- >>> FIN PARTE 2 (sigue la Parte 3) <<<
--- >>> PARTE 3/6 <<<
+
 -- === ATAQUE / BOSSES ===
 local function AttackTarget(target, hitbox)
     local char = GetCharacter()
@@ -1243,6 +1314,7 @@ end
 local function StartBossFarm()
     if State.AutoFarmBoss then return end
     State.AutoFarmBoss = true
+    BOSSKEY.Watch()
     task.spawn(function()
         while State.Alive and State.AutoFarmBoss do
             BOSSKEY.idle = false
@@ -1270,10 +1342,21 @@ local function StartBossFarm()
                 end
                 local hb = best:FindFirstChild("BossDamageHitbox", true)
                 if not (hb and hb:IsA("BasePart")) then hb = MakeHitbox(best) end
-                if hb then AttackTarget(best, hb) end
+                if hb then
+                    AttackTarget(best, hb)
+                else
+                    local pos = PosOf(best) -- su hitbox aún no cargó: ve hacia el boss sin esperar
+                    if pos and hrp then hrp.CFrame = CFrame.new(pos + Vector3.new(0, 10, 0)) end
+                end
             end)
-            task.wait(BOSSKEY.idle and 0.25 or 0.02)
+            local t, waited = BOSSKEY.idle and 0.25 or 0.02, 0
+            while waited < t and not BOSSKEY.wake do -- un boss nuevo interrumpe la espera al instante
+                task.wait(0.02)
+                waited = waited + 0.02
+            end
+            BOSSKEY.wake = false
         end
+        BOSSKEY.Unwatch()
     end)
 end
 
@@ -1558,30 +1641,43 @@ function XMAS.StopSpots()
 end
 
 -- Boss: usa el Auto Farm de bosses con SOLO los 5 bosses navideños
--- Armado: aunque el boss no esté, cuando aparezca (o reaparezca tras morir) se detecta al instante,
--- avisa y se asegura de que el farm de bosses siga corriendo para teletransportarte a matarlo.
-function XMAS.Arm()
-    if XMAS.armConns then return end
-    XMAS.armConns = {}
-    for _, tag in ipairs({ "ChristmasBoss", "BossEventBoss" }) do
-        XMAS.armConns[#XMAS.armConns + 1] = Track(CollectionService:GetInstanceAddedSignal(tag):Connect(function(inst)
-            if not (State.ChristmasMode and inst:IsA("Model")) then return end
-            task.wait(0.5) -- deja que carguen sus partes
-            BOSSKEY.ids[inst] = nil
-            if (BOSSKEY.Allowed(inst, tag == "ChristmasBoss")) then
-                Notify("Navidad", "Apareció «" .. inst.Name .. "»: yendo a atacarlo.")
-                if not State.AutoFarmBoss then StartBossFarm() end
-            end
-        end))
+-- (La vigilancia de apariciones la hace BOSSKEY.Watch mientras el farm de bosses está encendido.)
+function XMAS.Arm() end
+function XMAS.Disarm() end
+
+-- Aplica el boss elegido ("Todos" o uno solo). Los bosses de playa quedan apagados,
+-- así que NO te teletransporta a ningún otro boss que no hayas elegido.
+function XMAS.ApplyTarget()
+    for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
+    for _, n in ipairs(XMAS.bosses) do
+        State.BossSelection[n] = (XMAS.target == "Todos" or XMAS.target == n)
+    end
+    State.ChristmasAll = (XMAS.target == "Todos")
+end
+
+function XMAS.StartBoss()
+    XMAS.wantBoss = true
+    if XMAS.prevSel then return end
+    if XMAS.target == "Ninguno" then
+        Notify("Navidad", "Elige primero un boss en «Boss de Navidad a atacar».")
+        return
+    end
+    XMAS.prevSel = {}
+    for k, v in pairs(State.BossSelection) do XMAS.prevSel[k] = v end
+    State.ChristmasMode = true
+    XMAS.ApplyTarget()
+    XMAS.ownsFarm = not State.AutoFarmBoss
+    State.AutoChristmasBoss = true
+    StartBossFarm()
+    XMAS.Arm()
+    if #GetBossList() == 0 then
+        Notify("Navidad", "Armado: cuando aparezca el boss elegido te teletransporto a atacarlo.")
     end
 end
 
-function XMAS.Disarm()
-    if XMAS.armConns then
-        for _, c in ipairs(XMAS.armConns) do pcall(function() c:Disconnect() end) end
-        XMAS.armConns = nil
-    end
-end
+function XMAS.StopBoss()
+    XMAS.wantBoss = false
+    XMAS.Disarm() end
 
 -- Aplica el boss elegido ("Todos" o uno solo). Los bosses de playa quedan apagados,
 -- así que NO te teletransporta a ningún otro boss que no hayas elegido.
@@ -2750,8 +2846,7 @@ local function RestoreGraphics()
     Notify("Rendimiento", "Gráficos restaurados.")
 end
 
--- === UI (WindUI: temas de color + pestañas
-laterales) ===
+-- === UI (WindUI: temas de color + pestañas laterales) ===
 WindUI.TransparencyValue = 0.45
 
 local function tema(nombre, acento, fondo, texto)
@@ -2874,6 +2969,7 @@ if Window then
     -- FARM & REPS
     ------------------------------------------------------------------
     local tabFarm = NewTab("Farm & Reps", "dumbbell")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabFarm then
         Drop(tabFarm, "Velocidad de Reps", { "Normal", "Fast", "Ultra", "Custom" }, "Normal", function(o)
             State.RepMode = (o == "Fast" and "fast") or (o == "Ultra" and "ultra") or (o == "Custom" and "custom") or "normal"
@@ -2903,11 +2999,13 @@ if Window then
             end
         end)
     end
+    end)
 
     ------------------------------------------------------------------
     -- REBIRTHS
     ------------------------------------------------------------------
     local tabReb = NewTab("Rebirths", "refresh-cw")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabReb then
         Sw(tabReb, "Auto Rebirth Normal", false, function(e)
             State.AutoFarmingNormal = e
@@ -2926,12 +3024,14 @@ if Window then
         Sw(tabReb, "Detener al llegar a la meta", false, function(e) State.RebirthTargetEnabled = e end)
         Inp(tabReb, "Meta de renacimientos", "ej: 5000 o 2.5K", function(txt) State.RebirthTargetValue = ToNum(txt) end)
     end
+    end)
 -- >>> FIN PARTE 5 (sigue la Parte 6) <<<
 -- >>> PARTE 6/6 <<<
     ------------------------------------------------------------------
     -- PETS
     ------------------------------------------------------------------
     local tabPets = NewTab("Pets", "paw-print")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabPets then
         Inp(tabPets, "Mascotas a vender", "nombres separados por coma", function(txt)
             State.AutoSell.SelectedPets = ParseNames(txt)
@@ -2960,11 +3060,13 @@ if Window then
             task.spawn(BEST.EquipAura, "__rep")
         end)
     end
+    end)
 
     ------------------------------------------------------------------
     -- PACK DEL CAOS
     ------------------------------------------------------------------
     local tabChaos = NewTab("Pack del Caos", "flame")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabChaos then
         Sw(tabChaos, "Equipar Pack Vida (Mighty Monster)", false, function(e)
             if e then
@@ -2983,11 +3085,13 @@ if Window then
         Btn(tabChaos, "Equipar Vida una vez", function() pcall(function() EquipChaosPack("vida") end) end)
         Btn(tabChaos, "Equipar Daño una vez", function() pcall(function() EquipChaosPack("dano") end) end)
     end
+    end)
 
     ------------------------------------------------------------------
     -- KILLS & BRAWL
     ------------------------------------------------------------------
     local tabKills = NewTab("Kills & Brawl", "skull")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabKills then
         Sw(tabKills, "Auto Kill Jugadores", false, function(e)
             State.AutoKill = e
@@ -3014,11 +3118,13 @@ if Window then
         Inp(tabKills, "Agregar a whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, true) end)
         Inp(tabKills, "Quitar de whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, false) end)
     end
+    end)
 
     ------------------------------------------------------------------
     -- BOSSES
     ------------------------------------------------------------------
     local tabBoss = NewTab("Bosses", "swords")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabBoss then
         Sw(tabBoss, "Auto Farm Bosses", false, function(e)
             if e then StartBossFarm() else StopBossFarm() end
@@ -3045,11 +3151,13 @@ if Window then
         end)
         Btn(tabBoss, "Detectar bosses del servidor", BOSSN.Scan)
     end
+    end)
 
     ------------------------------------------------------------------
     -- JUGADOR
     ------------------------------------------------------------------
     local tabPlayer = NewTab("Jugador", "user")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabPlayer then
         Sld(tabPlayer, "Velocidad", 16, 250, 16, function(v) State.WalkSpeed = v; ApplyMovement() end)
         Sld(tabPlayer, "Salto", 50, 300, 50, function(v) State.JumpPower = v; ApplyMovement() end)
@@ -3072,11 +3180,13 @@ if Window then
         Btn(tabPlayer, "Optimizar rendimiento", OptimizeGraphics)
         Btn(tabPlayer, "Restaurar gráficos", RestoreGraphics)
     end
+    end)
 
     ------------------------------------------------------------------
     -- TELEPORT (Zero Degrees, portales, jugadores)
     ------------------------------------------------------------------
     local tabTp = NewTab("Teleport", "map-pin")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabTp then
         DEST.Refresh()
         local ddDest = SafeCall(function()
@@ -3130,11 +3240,13 @@ if Window then
             if ddPlr and ddPlr.Refresh then pcall(function() ddPlr:Refresh(DEST.PlayerNames()) end) end
         end)
     end
+    end)
 
     ------------------------------------------------------------------
     -- UTILIDADES
     ------------------------------------------------------------------
     local tabUtil = NewTab("Utilidades", "wrench")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabUtil then
         Btn(tabUtil, "Guardar posición del portal", SavePortalPos)
         Btn(tabUtil, "Ir al portal", TeleportToPortal)
@@ -3154,11 +3266,13 @@ if Window then
         end)
         Btn(tabUtil, "Ver renas / ping / FPS", RebirthReport)
     end
+    end)
 
     ------------------------------------------------------------------
     -- EVENTO NAVIDAD (optimizado)
     ------------------------------------------------------------------
     local tabXmas = NewTab("Evento Navidad", "gift")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabXmas then
         Sw(tabXmas, "Auto Christmas Boss (solo bosses navideños)", false, function(e)
             if e then XMAS.StartBoss() else XMAS.StopBoss() end
@@ -3177,11 +3291,13 @@ if Window then
         Sw(tabXmas, "Auto Calendario de Adviento", false, function(e) XMAS.SetCat("advent", e) end)
         Sld(tabXmas, "Segundos entre visitas al mismo punto", 5, 120, 20, function(v) XMAS.cooldown = v end)
     end
+    end)
 
     ------------------------------------------------------------------
     -- TURBO PUNCH
     ------------------------------------------------------------------
     local tabTurbo = NewTab("Turbo Punch", "zap")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabTurbo then
         Sw(tabTurbo, "Auto Punch (Fast Punch)", false, function(e)
             State.FastPunch = e
@@ -3211,11 +3327,13 @@ if Window then
             if e then EX.GuardStart() else EX.c0 = {} end
         end)
     end
+    end)
 
     ------------------------------------------------------------------
     -- RENDIMIENTO (FPS boost, OLED, panel en vivo)
     ------------------------------------------------------------------
     local tabPerf = NewTab("Rendimiento", "gauge")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabPerf then
         SafeCall(function()
             EX.paragraph = tabPerf:Paragraph({ Title = "Estadísticas en vivo", Desc = "Midiendo..." })
@@ -3242,11 +3360,13 @@ if Window then
         end)
         Btn(tabPerf, "Purgar memoria (GC)", EX.Purge)
     end
+    end)
 
     ------------------------------------------------------------------
     -- EXTRAS (vuelo, tamaño, anti-ragdoll, cosméticos)
     ------------------------------------------------------------------
     local tabExtra = NewTab("Extras", "sparkles")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabExtra then
         Sw(tabExtra, "Volar", false, function(e)
             State.Fly = e
@@ -3276,22 +3396,26 @@ if Window then
             EX.SetHideName(e)
         end)
     end
+    end)
 
     ------------------------------------------------------------------
     -- ESCÁNER DE SERVIDOR
     ------------------------------------------------------------------
     local tabScan = NewTab("Escáner", "radar")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabScan then
         SafeCall(function()
             EX.scanParagraph = tabScan:Paragraph({ Title = "Escáner de servidor", Desc = "Pulsa «Escanear servidor»." })
         end)
         Btn(tabScan, "Escanear servidor", EX.ScanServer)
     end
+    end)
 
     ------------------------------------------------------------------
     -- CALCULADORA (fuerza / durabilidad / renacimientos)
     ------------------------------------------------------------------
     local tabCalc = NewTab("Calculadora", "calculator")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabCalc then
         SafeCall(function()
             CALC.paragraph = tabCalc:Paragraph({
@@ -3302,21 +3426,12 @@ if Window then
         Btn(tabCalc, "Ver en notificaciones", CalcNotify)
         Btn(tabCalc, "Reiniciar medición", CalcReset)
     end
-
-    ------------------------------------------------------------------
-    -- RECURSOS y MISIONES (solo lectura)
-    ------------------------------------------------------------------
-    local tabRes = NewTab("Recursos", "wallet")
-    if tabRes then
-        SafeCall(function() RES.paragraph = tabRes:Paragraph({ Title = "Recursos y monedas", Desc = "Cargando..." }) end)
-        SafeCall(function() RES.qparagraph = tabRes:Paragraph({ Title = "Misiones", Desc = "Cargando..." }) end)
-        Btn(tabRes, "Actualizar ahora", function() RES.lastUi = 0; RES.Tick() end)
-    end
-
-    ------------------------------------------------------------------
+    end)
+------------------------------------------------------------------
     -- AJUSTES (color del menú)
     ------------------------------------------------------------------
     local tabSet = NewTab("Ajustes", "settings")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabSet then
         Drop(tabSet, "Color del menú", { "Azul", "Rojo", "Blanco", "Verde", "Amarillo" }, "Azul", function(c)
             pcall(function() WindUI:SetTheme(c) end)
@@ -3328,6 +3443,7 @@ if Window then
             if env.JeanHubDestroy then pcall(env.JeanHubDestroy) end
         end)
     end
+    end)
 end
 uiReady = true
 
@@ -3352,7 +3468,7 @@ end))
 
 Track(player.Idled:Connect(function()
     if State.AntiAFK then
-       pcall(function() VU:CaptureController(); VU:ClickButton2(Vector2.new()) end)
+        pcall(function() VU:CaptureController(); VU:ClickButton2(Vector2.new()) end)
     end
 end))
 
