@@ -66,7 +66,7 @@ local State = {
     ToolName = "Weight", FastAttackTime = true, AttackTimeMs = 0, PunchAuto = true,
     InstantReps = false, FreeGifts = false, AutoCrystal = false, CrystalName = nil,
     BestPerk = nil, BestCount = 12,
-    BossUnknown = true, ChristmasMode = false, ChristmasAll = false,
+    BossUnknown = true, ChristmasMode = false, ChristmasAll = false, KillStopOnKill = true,
 }
 
 local Connections = {}
@@ -633,8 +633,7 @@ local function EquipPetsByName(names, count)
     end
     PETS.EquipList(list, count)
 end
--- >>> FIN PARTE 1 (sigue la Parte 2) <<<
--- >>> PARTE 2/6 <<<
+
 -- === CHAOS PACK ===
 local CHAOS_HEALTH = { "Mighty Monster" }
 local CHAOS_DAMAGE = { "Wild Wizard" }
@@ -643,7 +642,8 @@ local function EquipChaosPack(tipo)
     if tipo == "vida" then EquipPetsByName(CHAOS_HEALTH, 12)
     elseif tipo == "dano" then EquipPetsByName(CHAOS_DAMAGE, 12) end
 end
-
+-- >>> FIN PARTE 1 (sigue la Parte 2) <<<
+-- >>> PARTE 2/6 <<<
 -- === MEJORES MASCOTAS / AURAS POR PERK ===
 -- Perks reales (perksFolder): strengthGainPercent, repTimeBoostPercent, strength,
 -- durability, agility, damage, bossDamagePercent, petXpGainPercent y, en auras,
@@ -1039,7 +1039,7 @@ local BOSSKEY = {
         Boss1 = { "boss1", "common" }, Boss2 = { "boss2", "rare" }, Boss3 = { "boss3", "epic" },
         Boss4 = { "boss4", "legend" }, Boss5 = { "boss5", "mythic" },
     },
-    ids = setmetatable({}, { __mode = "k" }), lastWarn = 0, idle = false,
+    ids = setmetatable({}, { __mode = "k" }), lastWarn = 0, idle = false, seen = {}, onKill = nil,
 }
 
 function BOSSKEY.Norm(str)
@@ -1182,8 +1182,7 @@ local function MakeHitbox(boss)
     hb.Parent = boss
     return hb
 end
--- >>> FIN PARTE 2 (sigue la Parte 3) <<<
--- >>> PARTE 3/6 <<<
+
 -- === NOMBRES DE BOSSES ===
 -- Navidad: los 5 nombres reales del evento. Playa: el juego los llama Boss1..Boss5 y RainbowBoss
 -- en el código; si conoces el nombre completo de cada uno, escríbelo aquí a la derecha.
@@ -1239,7 +1238,8 @@ function BOSSN.Scan()
     local text = #lines > 0 and table.concat(lines, "\n") or "No hay bosses activos ahora mismo."
     if BOSSN.paragraph then pcall(function() BOSSN.paragraph:SetDesc(text) end) else Notify("Bosses", text) end
 end
-
+-- >>> FIN PARTE 2 (sigue la Parte 3) <<<
+-- >>> PARTE 3/6 <<<
 -- === ATAQUE / BOSSES ===
 local function AttackTarget(target, hitbox)
     local char = GetCharacter()
@@ -1316,9 +1316,15 @@ local function StartBossFarm()
     State.AutoFarmBoss = true
     BOSSKEY.Watch()
     task.spawn(function()
+        local cur, curKey, curPos = nil, nil, nil -- boss que estás atacando (para detectar su muerte)
         while State.Alive and State.AutoFarmBoss do
             BOSSKEY.idle = false
             pcall(function()
+                if cur and (not cur.Parent or (GetBossHealth(cur) or 1) <= 0) then
+                    local info = { key = curKey, pos = curPos }
+                    cur = nil
+                    if BOSSKEY.onKill then pcall(BOSSKEY.onKill, info) end -- p. ej. reclamar su cofre
+                end
                 local chest, prompt, part = FindChest()
                 if chest and part then ClaimChest(chest, prompt, part); return end
                 local hrp = GetHRP()
@@ -1340,6 +1346,9 @@ local function StartBossFarm()
                     end
                     return
                 end
+                cur, curKey = best, BOSSKEY.KeyOf(best)
+                curPos = PosOf(best) or curPos
+                if curKey and curPos then BOSSKEY.seen[curKey] = { pos = curPos, t = os.clock() } end
                 local hb = best:FindFirstChild("BossDamageHitbox", true)
                 if not (hb and hb:IsA("BasePart")) then hb = MakeHitbox(best) end
                 if hb then
@@ -1449,12 +1458,36 @@ local function KillRoot(plr)
     if h and r and h.Health > 0 then return r end
 end
 
+-- Target Kill: se queda pegado al objetivo HASTA MATARLO. Si aún no carga o reaparece, espera
+-- (no se desvía a otros jugadores). Al matarlo avisa y, con "Detener al matar", se apaga solo.
+local KILL = { toggle = nil, seen = false }
+
+function KILL.Finish()
+    State.KillTargetEnabled = false
+    KILL.seen = false
+    if KILL.toggle then pcall(function() KILL.toggle:Set(false) end) end
+end
+
 local function PickKillTarget()
     if State.KillTargetEnabled and State.KillTarget then
         local p = Players:FindFirstChild(State.KillTarget)
-        if p and p ~= player then
-            local r = KillRoot(p)
-            if r then return r end
+        if not p then
+            Notify("Target Kill", State.KillTarget .. " salió del servidor.")
+            KILL.Finish()
+        else
+            local ch = p.Character
+            local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+            local root = ch and ch:FindFirstChild("HumanoidRootPart")
+            if hum and root and hum.Health > 0 then
+                KILL.seen = true
+                return root
+            end
+            if KILL.seen and (not hum or hum.Health <= 0) then
+                KILL.seen = false
+                Notify("Target Kill", "Eliminaste a " .. p.Name .. ".")
+                if State.KillStopOnKill then KILL.Finish() end
+            end
+            if State.KillTargetEnabled and not State.AutoKill then return nil end -- espera a que reaparezca
         end
     end
     if State.AutoKill then
@@ -1550,8 +1583,77 @@ function XMAS.OwnerOf(inst)
             end
         end
     end
+    if not owner then -- por dónde estaba un boss navideño que atacaste (no depende de nombres)
+        local pos = PosOf(inst)
+        local bestS = 150
+        for _, b in ipairs(XMAS.bosses) do
+            local rec = BOSSKEY.seen[b]
+            if pos and rec and os.clock() - rec.t < 900 and (rec.pos - pos).Magnitude < bestS then
+                bestS = (rec.pos - pos).Magnitude
+                owner = b
+            end
+        end
+    end
     XMAS.ownerCache[inst] = { owner, os.clock() }
     return owner
+end
+
+-- Cofre del boss que ACABAS de matar: el punto "ChristmasBossChestSpot" más cercano a donde murió.
+-- No depende de nombres. Los cofres de la CASA navideña nunca se tocan.
+function XMAS.NearestChestSpot(pos, maxDist)
+    local best, bestD = nil, maxDist
+    for _, o in ipairs(CollectionService:GetTagged("ChristmasBossChestSpot")) do
+        if o:IsDescendantOf(Workspace) then
+            local p = PosOf(o)
+            if p and (p - pos).Magnitude < bestD then best, bestD = o, (p - pos).Magnitude end
+        end
+    end
+    return best
+end
+
+-- Prompt de interacción del cofre: en el propio punto o en piezas a menos de 40 studs
+function XMAS.PromptNear(spot)
+    local sp = PosOf(spot)
+    if not sp then return nil end
+    local found = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if found and found.Enabled then return found end
+    local best, bestD = nil, 40
+    local ok, parts = pcall(function() return Workspace:GetPartBoundsInRadius(sp, 40) end)
+    if ok and parts then
+        for _, part in ipairs(parts) do
+            local pr = part:FindFirstChildWhichIsA("ProximityPrompt", true)
+            if pr and pr.Enabled then
+                local d = (part.Position - sp).Magnitude
+                if d < bestD then best, bestD = pr, d end
+            end
+        end
+    end
+    return best
+end
+
+function XMAS.ClaimAfterKill(info)
+    if not State.ChristmasMode or not info or not info.pos or XMAS.claiming then return end
+    local spot = XMAS.NearestChestSpot(info.pos, 200)
+    if not spot then return end
+    XMAS.claiming = true
+    local deadline, fired = os.clock() + 10, 0
+    while os.clock() < deadline and State.Alive and State.ChristmasMode and fired < 3 do
+        local hrp, sp = GetHRP(), PosOf(spot)
+        if hrp and sp then
+            local dest = OutsidePos(spot, hrp.Position) or (sp + Vector3.new(0, 4, 0))
+            hrp.CFrame = CFrame.lookAt(dest, Vector3.new(sp.X, dest.Y, sp.Z))
+            hrp.AssemblyLinearVelocity = Vector3.zero
+        end
+        task.wait(0.3)
+        local prompt = XMAS.PromptNear(spot)
+        if prompt and type(fireproximityprompt) == "function" then
+            pcall(fireproximityprompt, prompt)
+            fired = fired + 1
+        end
+        task.wait(0.4)
+    end
+    XMAS.claiming = false
+    if fired > 0 then Notify("Navidad", "Cofre del boss reclamado.") end
 end
 
 -- solo los cofres de los bosses que elegiste ("Todos" = los 5; "Ninguno" = ninguno)
@@ -1621,7 +1723,7 @@ function XMAS.Refresh()
     if XMAS.running then return end
     XMAS.running = true
     local gen = XMAS.gen
-    task.spawn(function()
+task.spawn(function()
         while State.Alive and gen == XMAS.gen and State.AutoChristmasSpots do
             pcall(XMAS.Step)
             task.wait(0.4)
@@ -1677,40 +1779,6 @@ end
 
 function XMAS.StopBoss()
     XMAS.wantBoss = false
-    XMAS.Disarm() end
-
--- Aplica el boss elegido ("Todos" o uno solo). Los bosses de playa quedan apagados,
--- así que NO te teletransporta a ningún otro boss que no hayas elegido.
-function XMAS.ApplyTarget()
-    for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
-    for _, n in ipairs(XMAS.bosses) do
-        State.BossSelection[n] = (XMAS.target == "Todos" or XMAS.target == n)
-    end
-    State.ChristmasAll = (XMAS.target == "Todos")
-end
-
-function XMAS.StartBoss()
-    XMAS.wantBoss = true
-    if XMAS.prevSel then return end
-    if XMAS.target == "Ninguno" then
-        Notify("Navidad", "Elige primero un boss en «Boss de Navidad a atacar».")
-        return
-    end
-    XMAS.prevSel = {}
-    for k, v in pairs(State.BossSelection) do XMAS.prevSel[k] = v end
-    State.ChristmasMode = true
-    XMAS.ApplyTarget()
-    XMAS.ownsFarm = not State.AutoFarmBoss
-    State.AutoChristmasBoss = true
-    StartBossFarm()
-    XMAS.Arm()
-    if #GetBossList() == 0 then
-        Notify("Navidad", "Armado: cuando aparezca el boss elegido te teletransporto a atacarlo.")
-    end
-end
-
-function XMAS.StopBoss()
-    XMAS.wantBoss = false
     XMAS.Disarm()
     State.ChristmasMode, State.ChristmasAll = false, false
     State.AutoChristmasBoss = false
@@ -1733,6 +1801,7 @@ CHESTFILTER.fn = function(chest)
     if XMAS.prevSel then return XMAS.IsAllowedChest(chest) end
     return XMAS.OwnerOf(chest) == nil
 end
+BOSSKEY.onKill = XMAS.ClaimAfterKill -- al matar un boss navideño elegido, va a su cofre
 
 -- === BARRAS DE VIDA (K ... Dc) ===
 -- Usa FormatNum (el string.format("%d") revienta con vidas enormes),
@@ -2246,6 +2315,96 @@ local function StartFreeGifts()
 end
 
 
+---------------- Stats exactas de otros jugadores ----------------
+-- Lee los valores que el servidor replica de cada jugador (leaderstats y los valores del Player).
+-- Lo que el juego no replica a otros clientes se muestra como "no visible".
+local PST = { sel = nil, paragraph = nil, auto = true }
+
+function PST.Names()
+    local t = {}
+    for _, p in ipairs(Players:GetPlayers()) do t[#t + 1] = p.Name end
+    table.sort(t, function(a, b) return string.lower(a) < string.lower(b) end)
+    return #t > 0 and t or { "(sin jugadores)" }
+end
+
+function PST.Val(container, name)
+    local v = container and container:FindFirstChild(name)
+    if v and v:IsA("ValueBase") then return ToNum(v.Value) end
+    return nil
+end
+
+function PST.Text(plr)
+    if not plr or not plr.Parent then return "Elige un jugador (o el jugador salió del servidor)." end
+    local ls = plr:FindFirstChild("leaderstats")
+    local lines = { plr.DisplayName .. " (@" .. plr.Name .. ")" }
+    local function add(label, v)
+        if v == nil then
+            lines[#lines + 1] = label .. ": no visible"
+        else
+            lines[#lines + 1] = string.format("%s: %s (%s)", label, CALC.Full(v), FormatNum(v))
+        end
+    end
+    add("Fuerza", PST.Val(ls, "Strength"))
+    add("Durabilidad", PST.Val(plr, "Durability"))
+    add("Agilidad", PST.Val(plr, "Agility"))
+    add("Renacimientos", PST.Val(ls, "Rebirths"))
+    add("Kills", PST.Val(ls, "Kills"))
+    add("Brawls", PST.Val(ls, "Brawls"))
+    add("Gemas", PST.Val(plr, "Gems"))
+    add("Multiplicador de renas", PST.Val(plr, "rebirthMultiplier"))
+    add("Karma bueno", PST.Val(plr, "goodKarma"))
+    add("Karma malo", PST.Val(plr, "evilKarma"))
+    add("Medallas", PST.Val(plr, "Medals"))
+    add("Puntos de clan", PST.Val(plr, "ClanPoints"))
+    local pets = plr:FindFirstChild("petsFolder")
+    if pets then
+        local n = 0
+        for _, sub in ipairs(pets:GetChildren()) do
+            if sub:IsA("Folder") then n = n + #sub:GetChildren() else n = n + 1 end
+        end
+        local cap = PST.Val(plr, "maxPetCapacity")
+        lines[#lines + 1] = "Mascotas: " .. n .. (cap and (" / " .. cap) or "")
+    end
+    local eq = plr:FindFirstChild("equippedPets")
+    if eq then
+        local counts, order = {}, {}
+        for _, h in ipairs(eq:GetChildren()) do
+            local nm = (h:IsA("ObjectValue") and h.Value and h.Value.Name) or h.Name
+            if not counts[nm] then counts[nm] = 0; order[#order + 1] = nm end
+            counts[nm] = counts[nm] + 1
+        end
+        if #order > 0 then
+            local parts = {}
+            for _, nm in ipairs(order) do parts[#parts + 1] = counts[nm] > 1 and (nm .. " x" .. counts[nm]) or nm end
+            lines[#lines + 1] = "Equipadas: " .. table.concat(parts, ", ")
+        end
+    end
+    local ap = plr:FindFirstChild("equippedPowerUp")
+    if ap and ap:IsA("ObjectValue") and ap.Value then lines[#lines + 1] = "Aura: " .. ap.Value.Name end
+    return table.concat(lines, "\n")
+end
+
+function PST.Show()
+    local plr = PST.sel and Players:FindFirstChild(PST.sel)
+    local text = PST.Text(plr)
+    if PST.paragraph then pcall(function() PST.paragraph:SetDesc(text) end) end
+    return text
+end
+
+function PST.Tick() -- cada segundo
+    if PST.auto and PST.paragraph and PST.sel then PST.Show() end
+end
+
+function PST.Copy()
+    local text = PST.Show()
+    if type(setclipboard) == "function" then
+        pcall(setclipboard, text)
+        Notify("Jugadores", "Stats copiadas al portapapeles.")
+    else
+        Notify("Jugadores", "Tu executor no soporta copiar al portapapeles.")
+    end
+end
+
 ---------------- Destinos de teletransporte (Zero Degrees, portales, jugadores) ----------------
 -- Todo se lee del mapa en el momento (no hay coordenadas fijas). Usa:
 --   Workspace.ZeroDegreesGym (+ IceUpgrades) · Workspace.mapCrystalsFolder["Zero Degrees Crystal"]
@@ -2285,7 +2444,7 @@ function DEST.Refresh()
     if mc then
         for _, c in ipairs(mc:GetChildren()) do add("Cristal: " .. c.Name, c) end
     end
-    -- otros gimnasios (nivel superior del Workspace con "Gym" en el nombre)
+   -- otros gimnasios (nivel superior del Workspace con "Gym" en el nombre)
     for _, c in ipairs(Workspace:GetChildren()) do
         if c ~= zg and (c:IsA("Model") or c:IsA("Folder")) and string.find(string.lower(c.Name), "gym", 1, true) then
             add("Gym: " .. c.Name, c)
@@ -2707,7 +2866,9 @@ function EX.ScanServer()
         local ls = plr:FindFirstChild("leaderstats")
         local rv = ls and ls:FindFirstChild("Rebirths")
         local sv = ls and ls:FindFirstChild("Strength")
-        rows[#rows + 1] = { name = plr.Name, reb = rv and ToNum(rv.Value) or 0, str = sv and ToNum(sv.Value) or 0 }
+        local dv = plr:FindFirstChild("Durability")
+        rows[#rows + 1] = { name = plr.Name, reb = rv and ToNum(rv.Value) or 0, str = sv and ToNum(sv.Value) or 0,
+            dur = (dv and dv:IsA("ValueBase")) and ToNum(dv.Value) or nil }
     end
     table.sort(rows, function(a, b)
         if a.reb ~= b.reb then return a.reb > b.reb end
@@ -2720,7 +2881,8 @@ function EX.ScanServer()
     }
     for i = 1, math.min(#rows, 15) do
         local r = rows[i]
-        lines[#lines + 1] = string.format("%d. %s | Renas: %s | Fuerza: %s", i, r.name, FormatNum(r.reb), FormatNum(r.str))
+        lines[#lines + 1] = string.format("%d. %s | Renas: %s | Fuerza: %s%s", i, r.name,
+            CALC.Full(r.reb), CALC.Full(r.str), r.dur and (" | Dura: " .. CALC.Full(r.dur)) or "")
     end
     local text = table.concat(lines, "\n")
     if EX.scanParagraph then
@@ -2946,7 +3108,7 @@ local function gate(cb)
 end
 
 local function Sw(tab, title, default, cb)
-    SafeCall(function() tab:Toggle({ Title = title, Value = default and true or false, Callback = gate(cb) }) end)
+    return SafeCall(function() return tab:Toggle({ Title = title, Value = default and true or false, Callback = gate(cb) }) end)
 end
 local function Btn(tab, title, cb)
     SafeCall(function() tab:Button({ Title = title, Callback = cb }) end)
@@ -3103,10 +3265,11 @@ if Window then
             State.KillTarget = plr and plr.Name or nil
             Notify("Target Kill", plr and ("Objetivo: " .. plr.Name) or "Jugador no encontrado.")
         end)
-        Sw(tabKills, "Target Kill", false, function(e)
+        KILL.toggle = Sw(tabKills, "Target Kill (te pega al objetivo hasta matarlo)", false, function(e)
             State.KillTargetEnabled = e
             if e then StartAutoKill() end
         end)
+        Sw(tabKills, "Apagar Target Kill al matar al objetivo", true, function(e) State.KillStopOnKill = e end)
         Sw(tabKills, "Fast Punch", false, function(e)
             State.FastPunch = e
             if e then StartFastPunch() end
@@ -3412,6 +3575,33 @@ if Window then
     end)
 
     ------------------------------------------------------------------
+    -- JUGADORES (stats exactas de otros)
+    ------------------------------------------------------------------
+    local tabPl = NewTab("Jugadores", "users")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
+    if tabPl then
+        local ddPl = SafeCall(function()
+            return tabPl:Dropdown({
+                Title = "Jugador",
+                Values = PST.Names(),
+                Callback = gate(function(o) PST.sel = o; PST.Show() end),
+            })
+        end)
+        SafeCall(function() PST.paragraph = tabPl:Paragraph({ Title = "Stats exactas", Desc = "Elige un jugador." }) end)
+        Inp(tabPl, "Buscar jugador por nombre", "nombre o parte del nombre", function(txt)
+            local p = FindPlayerByName(txt)
+            if p then PST.sel = p.Name; PST.Show() else Notify("Jugadores", "Jugador no encontrado.") end
+        end)
+        Btn(tabPl, "Ver stats ahora", function() PST.Show() end)
+        Btn(tabPl, "Actualizar lista de jugadores", function()
+            if ddPl and ddPl.Refresh then pcall(function() ddPl:Refresh(PST.Names()) end) end
+        end)
+        Btn(tabPl, "Copiar stats al portapapeles", PST.Copy)
+        Sw(tabPl, "Actualizar cada segundo", true, function(e) PST.auto = e end)
+    end
+    end)
+
+    ------------------------------------------------------------------
     -- CALCULADORA (fuerza / durabilidad / renacimientos)
     ------------------------------------------------------------------
     local tabCalc = NewTab("Calculadora", "calculator")
@@ -3427,7 +3617,20 @@ if Window then
         Btn(tabCalc, "Reiniciar medición", CalcReset)
     end
     end)
-------------------------------------------------------------------
+
+    ------------------------------------------------------------------
+    -- RECURSOS y MISIONES (solo lectura)
+    ------------------------------------------------------------------
+    local tabRes = NewTab("Recursos", "wallet")
+    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
+    if tabRes then
+        SafeCall(function() RES.paragraph = tabRes:Paragraph({ Title = "Recursos y monedas", Desc = "Cargando..." }) end)
+        SafeCall(function() RES.qparagraph = tabRes:Paragraph({ Title = "Misiones", Desc = "Cargando..." }) end)
+        Btn(tabRes, "Actualizar ahora", function() RES.lastUi = 0; RES.Tick() end)
+    end
+    end)
+
+    ------------------------------------------------------------------
     -- AJUSTES (color del menú)
     ------------------------------------------------------------------
     local tabSet = NewTab("Ajustes", "settings")
@@ -3485,6 +3688,7 @@ Track(RunService.Heartbeat:Connect(function()
         pcall(CalcTick)
         pcall(EX.PerfTick)
         pcall(RES.Tick)
+        pcall(PST.Tick)
     end
 end))
 
