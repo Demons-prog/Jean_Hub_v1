@@ -1,8 +1,8 @@
--- >>> PARTE 1/7 <<<
+-- >>> PARTE 1/8 <<<
 --==================================================
--- JEAN HUB PRIV v1 (WINDUI) - Completo y corregido
+-- Jean Hub PRIV v1 (WINDUI) - Completo y corregido
 -- UI: WindUI | Créditos: Jean
--- Pega las 7 partes EN ORDEN, una debajo de otra, en un solo archivo.
+-- Pega las 8 partes EN ORDEN, una debajo de otra, en un solo archivo.
 --==================================================
 
 local env = (getgenv and getgenv()) or _G
@@ -21,14 +21,19 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local StarterGui = game:GetService("StarterGui")
 local player = Players.LocalPlayer
 
+-- Notificación visible (también para avisar si algo falla al cargar)
+local function Notify(titulo, texto)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", { Title = titulo, Text = texto, Duration = 5 })
+    end)
+end
+
 -- === JUEGO ===
 local MUSCLE_LEGENDS_PLACE_ID = 3623096087
 
 if game.PlaceId ~= MUSCLE_LEGENDS_PLACE_ID then
-    pcall(function()
-        StarterGui:SetCore("SendNotification", { Title = "Jean Hub", Text = "Solo funciona en Muscle Legends (PlaceId " .. MUSCLE_LEGENDS_PLACE_ID .. "). Estás en " .. game.PlaceId .. ".", Duration = 10 })
-    end)
-    return warn("[Hub] Solo funciona en Muscle Legends.")
+    warn("[Hub] PlaceId distinto: " .. tostring(game.PlaceId) .. " (se esperaba Muscle Legends). Puede fallar.")
+    Notify("Hub", "Este no parece Muscle Legends (PlaceId " .. tostring(game.PlaceId) .. "). Cargando igual.")
 end
 
 -- === ESTADO ===
@@ -40,8 +45,6 @@ local State = {
     AutoFarmBoss = false,
     BossSelection = {
         Boss1 = true, Boss2 = true, Boss3 = true, Boss4 = true, Boss5 = true, RainbowBoss = true,
-        ["Cookie Crusher"] = false, ["Frostfang Yeti"] = false, ["Peppermint Commander"] = false,
-        ["Krampus Warlord"] = false, ["North Star Titan"] = false,
     },
     AutoFarmingNormal = false, AutoFarmingRebirth = false, FastRebirth = false,
     AutoKill = false, AutoWhitelistFriends = true,
@@ -58,7 +61,7 @@ local State = {
     -- extras
     BossBehind = false, BossHitbox = 12,
     PunchTurbo = false, PunchBurst = nil, PunchFreeze = false, TwistGuard = false, KillTurbo = false,
-    RepBatch = 40, RepDelay = 0, RepAuto = true,
+    RepBatch = 60, RepDelay = 0.03,
     RebirthTargetEnabled = false, RebirthTargetValue = 0,
     FpsBoost = false, OledSaver = false, FogRemoved = false, PopupShield = false,
     Fly = false, FlySpeed = 80, WaterWalk = false, AntiRagdoll = false, AntiFling = false,
@@ -66,58 +69,32 @@ local State = {
     ToolName = "Weight", FastAttackTime = true, AttackTimeMs = 0, PunchAuto = true,
     InstantReps = false, FreeGifts = false, AutoCrystal = false, CrystalName = nil,
     BestPerk = nil, BestCount = 12,
-    BossUnknown = true, ChristmasMode = false, ChristmasAll = false, KillStopOnKill = true,
 }
 
 local Connections = {}
 local function Track(c) table.insert(Connections, c); return c end
 
--- === CARGAR WINDUI (con reintentos, alternativas y aviso visible si falla) ===
-local function Fetch(url)
-    local ok, body = pcall(function() return game:HttpGet(url) end)
-    if ok and type(body) == "string" and #body > 100 then return body end
-    local req = (syn and syn.request) or http_request or request
-    if req then
-        local ok2, res = pcall(req, { Url = url, Method = "GET" })
-        if ok2 and type(res) == "table" and type(res.Body) == "string" and #res.Body > 100 then return res.Body end
-    end
-    return nil
-end
-
+-- === CARGAR WINDUI (con enlace de respaldo) ===
 local WindUI, windErr
-for attempt = 1, 2 do
-    for _, url in ipairs({
+do
+    local urls = {
         "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
         "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
-    }) do
-        local body = Fetch(url)
-        if body then
-            local fn, e = loadstring(body)
-            if fn then
-                local ok, lib = pcall(fn)
-                if ok and lib then WindUI = lib; break end
-                windErr = tostring(lib)
-            else
-                windErr = tostring(e)
-            end
-        else
-            windErr = "sin respuesta de " .. url
+    }
+    for _, url in ipairs(urls) do
+        local ok, lib = pcall(function()
+            return loadstring(game:HttpGet(url))()
+        end)
+        if ok and lib then
+            WindUI = lib
+            break
         end
+        windErr = lib
     end
-    if WindUI then break end
-    task.wait(1)
 end
 if not WindUI then
-    pcall(function()
-        StarterGui:SetCore("SendNotification", { Title = "Jean Hub", Text = "No se pudo cargar la interfaz (WindUI): " .. tostring(windErr), Duration = 12 })
-    end)
+    Notify("Hub", "No se pudo cargar WindUI (revisa tu internet o tu executor).")
     return warn("[Hub] No se pudo cargar WindUI: " .. tostring(windErr))
-end
-
-local function Notify(titulo, texto)
-    pcall(function()
-        StarterGui:SetCore("SendNotification", { Title = titulo, Text = texto, Duration = 4 })
-    end)
 end
 
 -- === UTILIDADES (con caché) ===
@@ -330,73 +307,50 @@ end
 local frames = 0
 Track(RunService.Heartbeat:Connect(function() frames = frames + 1 end))
 
--- === AUTO REP (por fotograma: Heartbeat + Stepped) ===
--- Antes: lotes de 55-100 reps cada 0.01-0.05 s. Ahora cada modo dispara un lote en CADA fotograma
--- (2 veces por fotograma) y el tamaño se auto-ajusta según el ping: sube mientras la conexión
--- aguanta y baja si empieza a lagear, así va lo más rápido que permita tu conexión.
--- Nunca se detiene solo: solo se pausa con ping >= 5000 ms y se reanuda al bajar a 500 ms o menos.
+-- === AUTO REP ===
 local REP_MODES = {
-    normal = { batch = 20 },
-    fast   = { batch = 50 },
-    ultra  = { batch = 150 },
+    normal = { batch = 55,  delay = 0.05 },
+    fast   = { batch = 100, delay = 0.05 },
+    ultra  = { batch = 100, delay = 0.01 },
 }
-local RepS = { conns = {}, f = 1, nextPing = 0, paused = false, last = 0 }
 
+local repThread = nil
 local function StopAutoRep()
     State.AutoRepFarm = false
     Perf.Lag = false
-    RepS.paused = false
-    for i = #RepS.conns, 1, -1 do
-        pcall(function() RepS.conns[i]:Disconnect() end)
-        RepS.conns[i] = nil
+    if repThread then
+        pcall(task.cancel, repThread)
+        repThread = nil
     end
-end
-
-local function RepStep()
-    if not State.Alive or not State.AutoRepFarm then
-        return StopAutoRep()
-    end
-    pcall(function()
-        local now = os.clock()
-        if now >= RepS.nextPing then
-            RepS.nextPing = now + 0.5
-            local p = ReadPing() or 0
-            if not RepS.paused and p >= 5000 then
-                RepS.paused = true
-                Notify("Auto Rep", "Ping de " .. math.floor(p) .. " ms: pausado hasta que baje a 500 ms.")
-            elseif RepS.paused and p <= 500 then
-                RepS.paused = false
-                Notify("Auto Rep", "Ping normalizado: farmeo reanudado.")
-            end
-            Perf.Lag = RepS.paused
-            if State.RepAuto and not RepS.paused then
-                if p < 150 then RepS.f = math.min(1, RepS.f * 1.15 + 0.02)
-                elseif p > 350 then RepS.f = math.max(0.03, RepS.f * 0.7) end
-            end
-        end
-        if RepS.paused then return end
-        local cap, gap
-        if State.RepMode == "custom" then
-            cap, gap = State.RepBatch, State.RepDelay
-        else
-            cap, gap = (REP_MODES[State.RepMode] or REP_MODES.normal).batch, 0
-        end
-        if gap > 0 and now - RepS.last < gap then return end
-        RepS.last = now
-        local n = State.RepAuto and math.floor(cap * RepS.f) or cap
-        FireRep(math.max(1, n))
-    end)
 end
 
 local function StartAutoRep()
-    StopAutoRep() -- evita conexiones duplicadas
+    if repThread then pcall(task.cancel, repThread); repThread = nil end
     State.AutoRepFarm = true
-    RepS.f = 0.2 -- arranca suave y sube
-    RepS.paused, RepS.nextPing, RepS.last = false, 0, 0
-    RepS.conns[1] = Track(RunService.Heartbeat:Connect(RepStep))
-    RepS.conns[2] = Track(RunService.Stepped:Connect(RepStep))
+    repThread = task.spawn(function()
+        local nextPing, lag = 0, false
+        while State.Alive and State.AutoRepFarm do
+            local now = os.clock()
+            if now >= nextPing then
+                nextPing = now + 0.5
+                local p = ReadPing() or 0
+                -- se pausa al pasar de 5000 ms y continúa cuando baja a 500 ms o menos
+                if p > 5000 then lag = true elseif p <= 500 then lag = false end
+                Perf.Lag = lag
+            end
+            if lag then
+                task.wait(0.2)
+            else
+                local m = (State.RepMode == "custom") and { batch = State.RepBatch, delay = State.RepDelay }
+                    or REP_MODES[State.RepMode] or REP_MODES.normal
+                FireRep(m.batch)
+                task.wait(m.delay)
+            end
+        end
+    end)
 end
-
+-- >>> FIN PARTE 1 (sigue la Parte 2) <<<
+-- >>> PARTE 2/8 <<<
 -- === PETS ===
 local function GetAllPets()
     local out = {}
@@ -420,7 +374,6 @@ local function GetEquippedSet()
     if not eq then return set end
     for _, h in ipairs(eq:GetChildren()) do
         set[h] = true
-        if h:IsA("ObjectValue") and h.Value then set[h.Value] = true end -- el hijo ES la referencia
         for _, d in ipairs(h:GetDescendants()) do
             if d:IsA("ObjectValue") and d.Value then set[d.Value] = true end
         end
@@ -505,136 +458,31 @@ local function StartAutoEvo()
     end)
 end
 
--- === MOTOR DE EQUIPAR MASCOTAS ===
--- Arregla dos fallos: (1) con los espacios llenos nunca se equipaba nada porque no se desequipaba
--- ninguna; (2) equippedPets puede guardar ObjectValues que apuntan a la mascota y no se leían,
--- así que se reenviaba "equipar" a mascotas ya puestas. Ahora lee bien lo equipado, desequipa las
--- que sobran SOLO si falta sitio (unequipPet) y verifica el resultado.
-local PETS = {
-    packNames = { "Swift Samurai", "Omega Overlord", "Mythic Boss Pet", "Legendary Boss Pet",
-        "Rainbow Boss Pet", "Zeus Spark", "Epic Boss Pet" },
-    warned = false,
-}
-
-function PETS.Snapshot()
-    local snap = { set = {}, names = {}, total = 0, refs = false, list = {} }
-    local eq = player:FindFirstChild("equippedPets")
-    if not eq then return snap end
-    for _, h in ipairs(eq:GetChildren()) do
-        snap.total = snap.total + 1
-        local ref = nil
-        if h:IsA("ObjectValue") and h.Value then
-            ref = h.Value
-     else
-            for _, d in ipairs(h:GetDescendants()) do
-                if d:IsA("ObjectValue") and d.Value then ref = d.Value; break end
-            end
-        end
-        local item = ref or h
-        if ref then snap.refs = true end
-        snap.set[item] = true
-        snap.names[item.Name] = (snap.names[item.Name] or 0) + 1
-        snap.list[#snap.list + 1] = item
-    end
-    return snap
-end
-
--- ¿está equipada? Por referencia; si el juego no guarda referencias, por nombre (con conteo)
-function PETS.Has(snap, left, pet)
-    if snap.set[pet] then return true end
-    if not snap.refs and (left[pet.Name] or 0) > 0 then
-        left[pet.Name] = left[pet.Name] - 1
-        return true
-    end
-    return false
-end
-
-function PETS.CountLeft(snap)
-    local left = {}
-    for k, v in pairs(snap.names) do left[k] = v end
-    return left
-end
-
--- Equipa la lista (instancias, por prioridad) hasta "slots". Devuelve cuántas quedaron equipadas.
-function PETS.EquipList(desired, slots, silent)
-    local eq = GetEquipRemote()
-    if not eq or #desired == 0 then return 0 end
-    local want, target = {}, {}
-    for i = 1, math.min(#desired, slots) do
-        want[desired[i]] = true
-        target[#target + 1] = desired[i]
-    end
-    local snap = PETS.Snapshot()
-    local left = PETS.CountLeft(snap)
-    local missing = {}
-    for _, p in ipairs(target) do
-        if not PETS.Has(snap, left, p) then missing[#missing + 1] = p end
-    end
-    if #missing == 0 then return #target end
-
-    -- hacer sitio: desequipar las que no están en la lista
-    local need = #missing - math.max(0, slots - snap.total)
-    if need > 0 then
-        if snap.refs then
-            for _, item in ipairs(snap.list) do
-                if need <= 0 then break end
-                if not want[item] and item.Parent then
-                    CallRemote(eq, "unequipPet", item)
-                    need = need - 1
-                    task.wait(0.06)
-                end
-            end
-        else
-            for _, pet in ipairs(GetAllPets()) do
-                if need <= 0 then break end
-                if not want[pet] and (snap.names[pet.Name] or 0) > 0 then
-                    CallRemote(eq, "unequipPet", pet)
-                    snap.names[pet.Name] = snap.names[pet.Name] - 1
-                    need = need - 1
-                    task.wait(0.06)
-                end
-            end
-        end
-    end
-
-    for _, p in ipairs(missing) do
-        CallRemote(eq, "equipPet", p)
-        task.wait(0.06)
-    end
-
-    -- verificar
-    task.wait(0.25)
-    local snap2 = PETS.Snapshot()
-    local left2 = PETS.CountLeft(snap2)
-    local ok = 0
-    for _, p in ipairs(target) do
-        if PETS.Has(snap2, left2, p) then ok = ok + 1 end
-    end
-    if ok < #target and not PETS.warned and not silent then
-        PETS.warned = true
-        local first = snap2.list[1]
-        Notify("Mascotas", string.format("Solo %d de %d equipadas (hijos en equippedPets: %d, ej.: %s). Revisa tus espacios; si siempre pasa, dime ese formato.",
-            ok, #target, snap2.total, first and (first.ClassName .. " " .. first.Name) or "vacío"))
-    end
-    return ok
-end
-
--- Equipa por nombre, en orden, hasta "count" (admite varias copias del mismo nombre)
+-- Equipa hasta "count" mascotas por nombre
 local function EquipPetsByName(names, count)
-    local all = GetAllPets()
-    local list, seen = {}, {}
+    local folder = player:FindFirstChild("petsFolder")
+    local eq = GetEquipRemote()
+    if not folder or not eq then return end
+    local equipped = GetEquippedSet()
+    local n = 0
+    local function try(pet)
+        if not equipped[pet] then CallRemote(eq, "equipPet", pet) end
+        n = n + 1
+        return n >= count
+    end
     for _, want in ipairs(names) do
-        for _, p in ipairs(all) do
-            if p.Name == want and not seen[p] then
-                seen[p] = true
-                list[#list + 1] = p
+        for _, sub in ipairs(folder:GetChildren()) do
+            if sub:IsA("Folder") then
+                for _, pet in ipairs(sub:GetChildren()) do
+                    if pet.Name == want and try(pet) then return end
+                end
+            elseif sub.Name == want and try(sub) then
+                return
             end
         end
     end
-    PETS.EquipList(list, count)
 end
--- >>> FIN PARTE 1 (sigue la Parte 2) <<<
--- >>> PARTE 2/7 <<<
+
 -- === CHAOS PACK ===
 local CHAOS_HEALTH = { "Mighty Monster" }
 local CHAOS_DAMAGE = { "Wild Wizard" }
@@ -649,10 +497,9 @@ end
 -- durability, agility, damage, bossDamagePercent, petXpGainPercent y, en auras,
 -- momentumGainPercent. Si tus espacios están llenos, desequipa primero.
 local BEST = {
-    labels = { "todo lo relacionado con reps", "% ganancia de fuerza", "% velocidad de reps", "fuerza (flat)", "durabilidad (flat)",
+    labels = { "% ganancia de fuerza", "% velocidad de reps", "fuerza (flat)", "durabilidad (flat)",
         "agilidad (flat)", "daño", "% daño a bosses", "% XP de mascotas" },
     map = {
-        ["todo lo relacionado con reps"] = "__rep",
         ["% ganancia de fuerza"] = "strengthGainPercent", ["% velocidad de reps"] = "repTimeBoostPercent",
         ["fuerza (flat)"] = "strength", ["durabilidad (flat)"] = "durability", ["agilidad (flat)"] = "agility",
         ["daño"] = "damage", ["% daño a bosses"] = "bossDamagePercent", ["% XP de mascotas"] = "petXpGainPercent",
@@ -660,48 +507,37 @@ local BEST = {
     auraWarned = false,
 }
 
--- Puntuación "de reps": suma TODO perk cuyo nombre tenga que ver con reps
--- (repTimeBoostPercent, cualquier "rep...", y "momentum" de las auras).
-function BEST.RepScore(item)
-    local pf = item:FindFirstChild("perksFolder")
-    local score = 0
-    if pf then
-        for _, v in ipairs(pf:GetChildren()) do
-            if v:IsA("ValueBase") then
-                local n = string.lower(v.Name)
-                if string.find(n, "rep", 1, true) or string.find(n, "momentum", 1, true) then
-                    score = score + ToNum(v.Value)
-                end
-            end
-        end
-    end
-    return score
-end
-
 function BEST.Perk(item, perk)
-    if perk == "__rep" then return BEST.RepScore(item) end
     local pf = item:FindFirstChild("perksFolder")
     local v = pf and pf:FindFirstChild(perk)
     return v and ToNum(v.Value) or 0
 end
 
 function BEST.EquipPets(perk, count, silent)
-    if not GetEquipRemote() then
+    local eq = GetEquipRemote()
+    if not eq then
         if not silent then Notify("Mascotas", "Remote de equipar no encontrado.") end
         return 0
     end
-    local pets = {}
-    for _, p in ipairs(GetAllPets()) do
-        if BEST.Perk(p, perk) > 0 then pets[#pets + 1] = p end
-    end
+    local pets = GetAllPets()
     table.sort(pets, function(a, b)
         local va, vb = BEST.Perk(a, perk), BEST.Perk(b, perk)
         if va ~= vb then return va > vb end
         return BEST.Perk(a, "strength") > BEST.Perk(b, "strength")
     end)
-    local n = PETS.EquipList(pets, count, silent)
+    local equipped, n = GetEquippedSet(), 0
+    for _, p in ipairs(pets) do
+        if n >= count then break end
+        if BEST.Perk(p, perk) > 0 then
+            if not equipped[p] then
+                CallRemote(eq, "equipPet", p)
+                task.wait(0.05)
+            end
+            n = n + 1
+        end
+    end
     if not silent then
-        Notify("Mascotas", #pets > 0 and ("Equipadas " .. n .. " por «" .. (perk == "__rep" and "reps" or perk) .. "»") or "No hay mascotas con ese perk.")
+        Notify("Mascotas", n > 0 and ("Equipando " .. n .. " por «" .. perk .. "»") or "No hay mascotas con ese perk.")
     end
     return n
 end
@@ -740,7 +576,8 @@ function BEST.EquipAura(perk, silent)
     end
     return true
 end
-
+-- >>> FIN PARTE 2 (sigue la Parte 3) <<<
+-- >>> PARTE 3/8 <<<
 -- === PET/AURA 2x RENACIMIENTOS ===
 local boostWarned = false
 
@@ -785,40 +622,6 @@ local function IsRebirthItem(name, item)
     return false
 end
 
--- Prioridad para renacer: tu lista de renacimientos > mascotas con perk "rebirth" >
--- mejor velocidad de reps > mejor ganancia de fuerza. Devuelve hasta "slots" instancias.
-function PETS.RebirthSet(slots)
-    local all = GetAllPets()
-    local list, seen = {}, {}
-    local function add(p)
-        if #list < slots and not seen[p] then
-            seen[p] = true
-            list[#list + 1] = p
-        end
-    end
-    for _, name in ipairs(PETS.packNames) do
-        for _, p in ipairs(all) do
-            if p.Name == name then add(p) end
-        end
-    end
-    for _, p in ipairs(all) do
-        if IsRebirthItem(string.lower(p.Name), p) then add(p) end
-    end
-    for _, perk in ipairs({ "__rep", "strengthGainPercent" }) do
-        local sorted = {}
-        for _, p in ipairs(all) do
-            if BEST.Perk(p, perk) > 0 then sorted[#sorted + 1] = p end
-        end
-        table.sort(sorted, function(a, b)
-            local va, vb = BEST.Perk(a, perk), BEST.Perk(b, perk)
-            if va ~= vb then return va > vb end
-            return BEST.Perk(a, "strength") > BEST.Perk(b, "strength")
-        end)
-        for _, p in ipairs(sorted) do add(p) end
-    end
-    return list
-end
-
 local auraWarned = false
 local function EquipRebirthAura()
     local folder = player:FindFirstChild("powerUpsFolder")
@@ -848,15 +651,28 @@ local function EquipRebirthAura()
     return false
 end
 
-local function EquipRebirthBoost(withAura)
-    local slots = State.BestCount or 12
-    local n = PETS.EquipList(PETS.RebirthSet(slots), slots)
-    if withAura ~= false then
-        local auraOk = false
-        pcall(function() auraOk = EquipRebirthAura() end)
-        if not auraOk then pcall(BEST.EquipAura, "__rep", true) end
+local function EquipRebirthBoost()
+    local found = 0
+    for _ = 1, 3 do
+        local n, targets = EquipOwned(IsRebirthItem, 12)
+        found = n
+        if n == 0 or AnyEquipped(targets) then break end
+        task.wait(0.25)
+        if AnyEquipped(targets) then break end
     end
-    return n
+    local auraOk = false
+    pcall(function() auraOk = EquipRebirthAura() end)
+    if found == 0 and not auraOk then
+        -- este juego no tiene perks "rebirth": se usan los mejores perks de farmeo
+        if not boostWarned then
+            boostWarned = true
+            Notify("Rebirth", "No hay perks de renacimientos: se usan los mejores perks de farmeo.")
+        end
+        pcall(BEST.EquipPets, "strengthGainPercent", 12, true)
+        pcall(BEST.EquipPets, "repTimeBoostPercent", 12, true)
+        pcall(BEST.EquipAura, "momentumGainPercent", true)
+    end
+    return found
 end
 
 -- === FAST PUNCH / TURBO (método real + ráfagas por fotograma) ===
@@ -993,10 +809,12 @@ local function StartSpamPack()
         spamPackRunning = false
     end)
 end
-
+-- >>> FIN PARTE 3 (sigue la Parte 4) <<<
+-- >>> PARTE 4/8 <<<
 -- === POSICIONES / TAGS ===
 local function PosOf(inst)
     if not inst then return nil end
+    if inst:IsA("ProximityPrompt") then return PosOf(inst.Parent) end
     if inst:IsA("BasePart") then return inst.Position end
     if inst:IsA("Attachment") then return inst.WorldPosition end
     if inst:IsA("Model") then
@@ -1008,137 +826,10 @@ local function PosOf(inst)
     return nil
 end
 
--- Punto de pie FUERA del objeto (cofre, punto de evento...): del lado desde donde vienes,
--- a la distancia de su tamaño + margen, para que no te metas dentro del modelo.
-local function OutsidePos(inst, fromPos)
-    local center = PosOf(inst)
-    if not center then return nil end
-    local sizeX, sizeZ = 4, 4
-    if inst:IsA("Model") then
-        local ok, _, size = pcall(function() return inst:GetBoundingBox() end)
-        if ok and size then sizeX, sizeZ = size.X, size.Z end
-    elseif inst:IsA("BasePart") then
-        sizeX, sizeZ = inst.Size.X, inst.Size.Z
-    end
-    local radius = math.max(sizeX, sizeZ) / 2 + 5
-    local dir = Vector3.new((fromPos and fromPos.X or center.X) - center.X, 0, (fromPos and fromPos.Z or center.Z) - center.Z)
-    dir = dir.Magnitude > 0.5 and dir.Unit or Vector3.new(0, 0, 1)
-    return center + dir * radius + Vector3.new(0, 3, 0)
-end
-
--- === COINCIDENCIA DE BOSSES (flexible) ===
--- El nombre real del modelo puede no ser exactamente "Boss1" / "Cookie Crusher". Se normaliza
--- (minúsculas, sin espacios ni símbolos) y se compara con el nombre del modelo, sus atributos,
--- el DisplayName del Humanoid y un texto de su GUI. Boss1..Boss5 también aceptan la rareza
--- (common, rare, epic, legend, mythic) y RainbowBoss acepta "rainbow".
-local BOSSKEY = {
-    order = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan",
-        "RainbowBoss", "Boss1", "Boss2", "Boss3", "Boss4", "Boss5" },
-    alias = {
-        RainbowBoss = { "rainbowboss", "rainbow" },
-        Boss1 = { "boss1", "common" }, Boss2 = { "boss2", "rare" }, Boss3 = { "boss3", "epic" },
-        Boss4 = { "boss4", "legend" }, Boss5 = { "boss5", "mythic" },
-    },
-    ids = setmetatable({}, { __mode = "k" }), lastWarn = 0, idle = false, seen = {}, onKill = nil,
-    xmasKeys = { ["Cookie Crusher"] = true, ["Frostfang Yeti"] = true, ["Peppermint Commander"] = true,
-        ["Krampus Warlord"] = true, ["North Star Titan"] = true },
-}
-
-function BOSSKEY.Norm(str)
-    return string.lower((tostring(str or ""):gsub("[%s_%-%.]", "")))
-end
-
-function BOSSKEY.Ids(model)
-    local c = BOSSKEY.ids[model]
-    if c and os.clock() - c.t < 1 then return c.list end
-    local ids = { BOSSKEY.Norm(model.Name) }
-    for _, a in ipairs({ "DisplayName", "BossName", "Name" }) do
-        local v = model:GetAttribute(a)
-        if type(v) == "string" and v ~= "" then ids[#ids + 1] = BOSSKEY.Norm(v) end
-    end
-    local hum = model:FindFirstChildOfClass("Humanoid")
-    if hum and hum.DisplayName ~= "" then ids[#ids + 1] = BOSSKEY.Norm(hum.DisplayName) end
-    for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("TextLabel") then
-            local t = d.Text
-            if #t >= 3 and #t <= 32 and not t:find("[%d/]") then ids[#ids + 1] = BOSSKEY.Norm(t) end
-        end
-    end
-    BOSSKEY.ids[model] = { t = os.clock(), list = ids }
-    return ids
-end
-
--- Devuelve la clave de selección (Boss1, RainbowBoss, "Cookie Crusher"...) o nil
-function BOSSKEY.KeyOf(model)
-    local ids = BOSSKEY.Ids(model)
-    for _, key in ipairs(BOSSKEY.order) do
-        for _, w in ipairs(BOSSKEY.alias[key] or { BOSSKEY.Norm(key) }) do
-            for _, id in ipairs(ids) do
-                if string.find(id, w, 1, true) then return key end
-            end
-        end
-    end
-    return nil
-end
-
--- ¿Se ataca este boss? Devuelve (permitido, clave)
-function BOSSKEY.Allowed(model, fromXmasTag)
-    local key = BOSSKEY.KeyOf(model)
-    if key then return State.BossSelection[key] == true, key end
-    if fromXmasTag then -- boss navideño sin nombre reconocible: solo si elegiste "Todos"
-        return (State.ChristmasMode and State.ChristmasAll) and true or false, nil
-    end
-    -- boss de playa sin nombre reconocible: se ataca si el interruptor está activo
-    return (State.BossUnknown and not State.ChristmasMode) and true or false, nil
-end
-
--- Vigilancia: detecta al instante cuando aparece (o reaparece) un boss y despierta el farm,
--- sin esperar al siguiente ciclo. Se activa mientras el Auto Farm de bosses está encendido.
-BOSSKEY.wake = false
-function BOSSKEY.Watch()
-    if BOSSKEY.conns then return end
-    BOSSKEY.conns = {}
-    local function onNew(inst, tag)
-        if not inst:IsA("Model") then return end
-        BOSSKEY.wake = true
-        task.wait(0.3) -- deja que carguen sus partes
-        BOSSKEY.ids[inst] = nil
-        BOSSKEY.wake = true
-        if tag == "arena" and not (inst:FindFirstChildOfClass("Humanoid") or inst:FindFirstChild("stats")
-            or inst:FindFirstChild("BossDamageHitbox", true)) then
-            return -- escenario de la arena, no un boss
-        end
-        if (BOSSKEY.Allowed(inst, tag == "ChristmasBoss")) then
-            Notify("Bosses", "Apareció «" .. inst.Name .. "»: yendo a atacarlo.")
-        end
-    end
-    for _, tag in ipairs({ "BossEventBoss", "ChristmasBoss" }) do
-        BOSSKEY.conns[#BOSSKEY.conns + 1] = Track(
-            CollectionService:GetInstanceAddedSignal(tag):Connect(function(inst) onNew(inst, tag) end))
-    end
-    local ev = Workspace:FindFirstChild("Events")
-    local arena = ev and ev:FindFirstChild("BossArena")
-    if arena then
-        BOSSKEY.conns[#BOSSKEY.conns + 1] = Track(arena.ChildAdded:Connect(function(inst) onNew(inst, "arena") end))
-    end
-end
-
-function BOSSKEY.Unwatch()
-    if BOSSKEY.conns then
-        for _, c in ipairs(BOSSKEY.conns) do pcall(function() c:Disconnect() end) end
-        BOSSKEY.conns = nil
-    end
-end
-
 local function GetBossList()
     local list, seen = {}, {}
-    local function add(c, xmas, needBossLike)
-        if seen[c] then return end
-        if needBossLike and not (c:FindFirstChildOfClass("Humanoid") or c:FindFirstChild("stats")
-            or c:FindFirstChild("BossDamageHitbox", true)) then
-            return -- p. ej. Arena1/Arena2: son escenarios, no bosses
-        end
-        if (BOSSKEY.Allowed(c, xmas)) then
+    local function add(c)
+        if not seen[c] and State.BossSelection[c.Name] then
             seen[c] = true
             table.insert(list, c)
         end
@@ -1147,15 +838,10 @@ local function GetBossList()
     local arena = ev and ev:FindFirstChild("BossArena")
     if arena then
         for _, c in ipairs(arena:GetChildren()) do
-            if c:IsA("Model") then add(c, false, true) end
+            if c:IsA("Model") then add(c) end
         end
     end
-    for _, c in ipairs(CollectionService:GetTagged("BossEventBoss")) do
-        if c:IsA("Model") then add(c, false, false) end
-    end
-    for _, c in ipairs(CollectionService:GetTagged("ChristmasBoss")) do
-        if c:IsA("Model") then add(c, true, false) end
-    end
+    for _, c in ipairs(CollectionService:GetTagged("BossEventBoss")) do add(c) end
     return list
 end
 
@@ -1183,63 +869,6 @@ local function MakeHitbox(boss)
     local w = Instance.new("WeldConstraint"); w.Part0 = base; w.Part1 = hb; w.Parent = hb
     hb.Parent = boss
     return hb
-end
--- >>> FIN PARTE 2 (sigue la Parte 3) <<<
--- >>> PARTE 3/7 <<<
--- === NOMBRES DE BOSSES ===
--- Navidad: los 5 nombres reales del evento. Playa: el juego los llama Boss1..Boss5 y RainbowBoss
--- en el código; si conoces el nombre completo de cada uno, escríbelo aquí a la derecha.
--- El botón "Detectar bosses del servidor" lee los nombres reales de los bosses que haya activos.
-local BOSSN = {
-    full = {
-        Boss1 = "Boss 1 (playa)", Boss2 = "Boss 2 (playa)", Boss3 = "Boss 3 (playa)",
-        Boss4 = "Boss 4 (playa)", Boss5 = "Boss 5 (playa)", RainbowBoss = "Rainbow Boss (playa)",
-        ["Cookie Crusher"] = "Cookie Crusher (Navidad)", ["Frostfang Yeti"] = "Frostfang Yeti (Navidad)",
-        ["Peppermint Commander"] = "Peppermint Commander (Navidad)", ["Krampus Warlord"] = "Krampus Warlord (Navidad)",
-        ["North Star Titan"] = "North Star Titan (Navidad)",
-    },
-    found = {}, paragraph = nil,
-}
-
-function BOSSN.Label(key)
-    local base = BOSSN.full[key] or key
-    local real = BOSSN.found[key]
-    return real and (base .. " — " .. real) or base
-end
-
--- Intenta leer el nombre real del boss: atributo, DisplayName del Humanoid o un texto de su GUI
-function BOSSN.NameFrom(model)
-    for _, attr in ipairs({ "DisplayName", "BossName", "Name" }) do
-        local a = model:GetAttribute(attr)
-        if type(a) == "string" and a ~= "" and a ~= model.Name then return a end
-    end
-    local hum = model:FindFirstChildOfClass("Humanoid")
-    if hum and hum.DisplayName ~= "" and hum.DisplayName ~= model.Name then return hum.DisplayName end
-    for _, d in ipairs(model:GetDescendants()) do
-        if d:IsA("TextLabel") then
-            local t = d.Text
-            if #t >= 3 and #t <= 32 and not t:find("[%d/]") then return t end
-        end
-    end
-    return nil
-end
-
-function BOSSN.Scan()
-    local lines, seen = {}, {}
-    for _, tag in ipairs({ "BossEventBoss", "ChristmasBoss" }) do
-        for _, m in ipairs(CollectionService:GetTagged(tag)) do
-            if m:IsA("Model") and not seen[m] and m:IsDescendantOf(Workspace) then
-                seen[m] = true
-                local nm = BOSSN.NameFrom(m)
-                if nm then BOSSN.found[m.Name] = nm end
-                local allowed, key = BOSSKEY.Allowed(m, tag == "ChristmasBoss")
-                lines[#lines + 1] = string.format("%s%s [%s] → %s | %s", m.Name, nm and (" = " .. nm) or "", tag,
-                    key and ("coincide con " .. key) or "sin coincidencia", allowed and "SE ATACA" or "no se ataca")
-            end
-        end
-    end
-    local text = #lines > 0 and table.concat(lines, "\n") or "No hay bosses activos ahora mismo."
-    if BOSSN.paragraph then pcall(function() BOSSN.paragraph:SetDesc(text) end) else Notify("Bosses", text) end
 end
 
 -- === ATAQUE / BOSSES ===
@@ -1272,13 +901,13 @@ local function AttackTarget(target, hitbox)
     if punch and punch.Parent == char then pcall(function() punch:Activate() end) end
 end
 
--- filtro de cofres (lo define la sección de Navidad): decide a qué cofres se puede ir
-local CHESTFILTER = { fn = nil }
 local ChestSeen = setmetatable({}, { __mode = "k" })
 
 local function FindChest()
     for _, c in ipairs(CollectionService:GetTagged("BossEventChest")) do
-        if c:IsDescendantOf(Workspace) and not ChestSeen[c] and (not CHESTFILTER.fn or CHESTFILTER.fn(c)) then
+        if c:IsDescendantOf(Workspace) and not ChestSeen[c]
+            and not CollectionService:HasTag(c, "ChristmasBossChestSpot")
+            and not CollectionService:HasTag(c, "ChristmasHouseChestSpot") then
             local p = c:FindFirstChild("bossChestPrompt", true)
             local part = p and p.Parent or c:FindFirstChildWhichIsA("BasePart", true)
             if part and part:IsA("BasePart") then return c, p, part end
@@ -1286,17 +915,24 @@ local function FindChest()
     end
 end
 
+-- Te pone JUNTO al cofre (a unos 5 studs, nunca dentro) para que el prompt quede en alcance
+local function StandNear(pos, prompt)
+    local hrp = GetHRP()
+    if not hrp or not pos then return end
+    local reach = (prompt and prompt.MaxActivationDistance) or 10
+    local dist = math.clamp(reach * 0.5, 3, 6)
+    local away = hrp.Position - pos
+    away = Vector3.new(away.X, 0, away.Z)
+    if away.Magnitude < 1 then away = Vector3.new(1, 0, 0) end
+    local target = pos + away.Unit * dist + Vector3.new(0, 3, 0)
+    hrp.CFrame = CFrame.lookAt(target, Vector3.new(pos.X, target.Y, pos.Z))
+    hrp.AssemblyLinearVelocity = Vector3.zero
+end
+
 local function ClaimChest(boss, prompt, part)
     ChestSeen[boss] = true
     task.wait(0.3)
-    local hrp = GetHRP()
-    if hrp and part.Parent then
-        pcall(function()
-            local dest = OutsidePos(boss, hrp.Position) or (part.Position + Vector3.new(0, 3, 6))
-            hrp.CFrame = CFrame.lookAt(dest, Vector3.new(part.Position.X, dest.Y, part.Position.Z))
-            hrp.AssemblyLinearVelocity = Vector3.zero
-        end)
-    end
+    StandNear(part.Position, prompt)
     task.wait(0.2)
     for _ = 1, 6 do
         if not State.AutoFarmBoss or not boss.Parent then break end
@@ -1316,17 +952,9 @@ end
 local function StartBossFarm()
     if State.AutoFarmBoss then return end
     State.AutoFarmBoss = true
-    BOSSKEY.Watch()
     task.spawn(function()
-        local cur, curKey, curPos, curXmas = nil, nil, nil, false -- boss que atacas (para detectar su muerte)
         while State.Alive and State.AutoFarmBoss do
-            BOSSKEY.idle = false
             pcall(function()
-                if cur and (not cur.Parent or (GetBossHealth(cur) or 1) <= 0) then
-                    local info = { key = curKey, pos = curPos, xmas = curXmas }
-                    cur = nil
-                    if BOSSKEY.onKill then pcall(BOSSKEY.onKill, info) end -- p. ej. reclamar su cofre
-                end
                 local chest, prompt, part = FindChest()
                 if chest and part then ClaimChest(chest, prompt, part); return end
                 local hrp = GetHRP()
@@ -1339,41 +967,18 @@ local function StartBossFarm()
                         if d < bestD then best = b; bestD = d end
                     end
                 end
-                if not best then
-                    BOSSKEY.idle = true -- esperando que aparezca: revisa 4 veces por segundo, no 50
-                    local now = os.clock()
-                    if not State.ChristmasMode and now - BOSSKEY.lastWarn > 20 then
-                        BOSSKEY.lastWarn = now
-                        Notify("Bosses", "No hay bosses activos que coincidan con tu selección. Usa «Detectar bosses del servidor».")
-                    end
-                    return
-                end
-                cur, curKey = best, BOSSKEY.KeyOf(best)
-                curXmas = (curKey ~= nil and BOSSKEY.xmasKeys[curKey]) or CollectionService:HasTag(best, "ChristmasBoss")
-                curPos = PosOf(best) or curPos
-                if curKey and curPos then BOSSKEY.seen[curKey] = { pos = curPos, t = os.clock() } end
+                if not best then return end
                 local hb = best:FindFirstChild("BossDamageHitbox", true)
                 if not (hb and hb:IsA("BasePart")) then hb = MakeHitbox(best) end
-                if hb then
-                    AttackTarget(best, hb)
-                else
-                    local pos = PosOf(best) -- su hitbox aún no cargó: ve hacia el boss sin esperar
-                    if pos and hrp then hrp.CFrame = CFrame.new(pos + Vector3.new(0, 10, 0)) end
-                end
+                if hb then AttackTarget(best, hb) end
             end)
-            local t, waited = BOSSKEY.idle and 0.25 or 0.02, 0
-            while waited < t and not BOSSKEY.wake do -- un boss nuevo interrumpe la espera al instante
-                task.wait(0.02)
-                waited = waited + 0.02
-            end
-            BOSSKEY.wake = false
+            task.wait(0.02)
         end
-        BOSSKEY.Unwatch()
     end)
 end
 
 -- === REBIRTH ===
-local REBIRTH_PACK_PETS = PETS.packNames -- (editable en PETS.packNames)
+local REBIRTH_PACK_PETS = {"Swift Samurai","Omega Overlord","Mythic Boss Pet","Legendary Boss Pet","Rainbow Boss Pet","Zeus Spark","Epic Boss Pet"}
 
 local function DoRebirthLoop(flagKey, usePacks, fast)
     task.spawn(function()
@@ -1384,13 +989,12 @@ local function DoRebirthLoop(flagKey, usePacks, fast)
                 Notify("Rebirth", "Meta alcanzada: " .. FormatNum(curReb))
                 break
             end
-            if usePacks or State.RebirthBoost then
-                pcall(EquipRebirthBoost, State.RebirthBoost) -- mascotas de renas + de reps (+ aura si está activo)
-            end
+            if usePacks then pcall(function() EquipPetsByName(REBIRTH_PACK_PETS, 12) end) end
+            if State.RebirthBoost then pcall(EquipRebirthBoost) end
             task.wait(fast and 0.1 or 0.5)
             local need = GetRequiredStrength(select(2, GetStats()))
             while GetStats() < need and State[flagKey] do
-                FireRep(fast and 250 or 80)
+                FireRep(fast and 100 or 31)
                 task.wait(fast and 0.01 or 0.05)
             end
             if not State[flagKey] then break end
@@ -1461,36 +1065,12 @@ local function KillRoot(plr)
     if h and r and h.Health > 0 then return r end
 end
 
--- Target Kill: se queda pegado al objetivo HASTA MATARLO. Si aún no carga o reaparece, espera
--- (no se desvía a otros jugadores). Al matarlo avisa y, con "Detener al matar", se apaga solo.
-local KILL = { toggle = nil, seen = false }
-
-function KILL.Finish()
-    State.KillTargetEnabled = false
-    KILL.seen = false
-    if KILL.toggle then pcall(function() KILL.toggle:Set(false) end) end
-end
-
 local function PickKillTarget()
     if State.KillTargetEnabled and State.KillTarget then
         local p = Players:FindFirstChild(State.KillTarget)
-        if not p then
-            Notify("Target Kill", State.KillTarget .. " salió del servidor.")
-            KILL.Finish()
-        else
-            local ch = p.Character
-            local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-            local root = ch and ch:FindFirstChild("HumanoidRootPart")
-            if hum and root and hum.Health > 0 then
-                KILL.seen = true
-                return root
-            end
-            if KILL.seen and (not hum or hum.Health <= 0) then
-                KILL.seen = false
-                Notify("Target Kill", "Eliminaste a " .. p.Name .. ".")
-                if State.KillStopOnKill then KILL.Finish() end
-            end
-            if State.KillTargetEnabled and not State.AutoKill then return nil end -- espera a que reaparezca
+        if p and p ~= player then
+            local r = KillRoot(p)
+            if r then return r end
         end
     end
     if State.AutoKill then
@@ -1529,278 +1109,125 @@ local function StartAutoKill()
         end
     end))
 end
--- >>> FIN PARTE 3 (sigue la Parte 4) <<<
--- >>> PARTE 4/7 <<<
--- === EVENTO DE NAVIDAD (por tags de CollectionService) ===
--- Datos reales del juego: cada punto del evento tiene su tag, así que ya no se
--- busca por nombre ni se recorre el mapa. Solo se leen listas pequeñas:
---   ChristmasQuestSpot (27) · ChristmasBossChestSpot (5)  (los cofres de la CASA navideña ya NO se visitan)
---   AdventCalendarPrompt (2) · ChristmasBoss (5 bosses, ya entran en GetBossList)
+
+-- === EVENTO DE NAVIDAD (boss elegido + cofre del boss + calendario) ===
 local XMAS = {
     bosses = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" },
-    cats = {
-        quest  = { on = false, tags = { "ChristmasQuestSpot" } },
-        chests = { on = false, owned = true, tags = { "ChristmasBossChestSpot" } },
-        advent = { on = false, tags = { "AdventCalendarPrompt" } },
-    },
-    visited = setmetatable({}, { __mode = "k" }), cooldown = 20,
-    prevSel = nil, ownsFarm = false, gen = 0, running = false, sel = {}, toggles = {}, wantBoss = false,
-    ownerCache = setmetatable({}, { __mode = "k" }),
+    boss = "Cookie Crusher",
+    bossOn = false, chestOn = false, adventOn = false,
+    visited = setmetatable({}, { __mode = "k" }),
+    chestCooldown = 20, adventCooldown = 60,
+    gen = 0, running = false,
 }
 
--- ¿A qué boss pertenece un cofre? 1) por el nombre del propio cofre o de sus padres;
--- 2) si no, por cercanía (<150 studs) a un punto con nombre de boss (spawn, cartel o el boss).
--- Si no se puede saber, devuelve nil y a ese cofre NO se va.
-function XMAS.Norm(str)
-    return string.lower((tostring(str):gsub("[%s_%-]", "")))
+function XMAS.FindBoss()
+    for _, c in ipairs(CollectionService:GetTagged("ChristmasBoss")) do
+        if c:IsA("Model") and c.Name == XMAS.boss and c:IsDescendantOf(Workspace) then return c end
+    end
 end
 
-function XMAS.NameMatch(inst)
-    local cur = inst
-    while cur and cur ~= Workspace do
-        local nm = XMAS.Norm(cur.Name)
-        for _, b in ipairs(XMAS.bosses) do
-            if string.find(nm, XMAS.Norm(b), 1, true) then return b end
-        end
-        cur = cur.Parent
+function XMAS.PromptOf(o)
+    if o:IsA("ProximityPrompt") then return o end
+    local p = o:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if p then return p end
+    if o.Parent and o.Parent ~= Workspace then
+        p = o.Parent:FindFirstChildWhichIsA("ProximityPrompt", true)
+        if p then return p end
     end
-    return nil
+    local model = o:FindFirstAncestorOfClass("Model")
+    return model and model:FindFirstChildWhichIsA("ProximityPrompt", true) or nil
 end
 
-function XMAS.OwnerOf(inst)
-    local cached = XMAS.ownerCache[inst]
-    if cached and (cached[1] or os.clock() - cached[2] < 10) then return cached[1] end
-    local owner = XMAS.NameMatch(inst)
-    if not owner then
-        local pos = PosOf(inst)
-        if pos then
-            local bestD = 150
-            for _, tag in ipairs({ "ChristmasBossSpawn", "ChristmasBossSign", "ChristmasBoss" }) do
-                for _, a in ipairs(CollectionService:GetTagged(tag)) do
-                    local nm = XMAS.NameMatch(a)
-                    local ap = nm and PosOf(a)
-                    if ap and (ap - pos).Magnitude < bestD then
-                        bestD = (ap - pos).Magnitude
-                        owner = nm
-                    end
-                end
-            end
-        end
-    end
-    if not owner then -- por dónde estaba un boss navideño que atacaste (no depende de nombres)
-        local pos = PosOf(inst)
-        local bestS = 150
-        for _, b in ipairs(XMAS.bosses) do
-            local rec = BOSSKEY.seen[b]
-            if pos and rec and os.clock() - rec.t < 900 and (rec.pos - pos).Magnitude < bestS then
-                bestS = (rec.pos - pos).Magnitude
-                owner = b
-            end
-        end
-    end
-    XMAS.ownerCache[inst] = { owner, os.clock() }
-    return owner
-end
-
--- Cofres de la CASA navideña: NUNCA se visitan ni te teletransportas a ellos.
--- Se detectan por su tag (ChristmasHouseChestSpot) en el objeto o en sus padres, o por estar
--- a menos de 35 studs de uno de esos puntos y más cerca de él que de un cofre de boss.
-function XMAS.NearestTagDist(tag, pos)
-    local best = math.huge
-    for _, o in ipairs(CollectionService:GetTagged(tag)) do
-        local p = PosOf(o)
-        if p then
-            local d = (p - pos).Magnitude
-            if d < best then best = d end
-        end
-    end
-    return best
-end
-
-function XMAS.IsHouse(inst)
-    if not inst then return false end
-    local cur = inst
-    while cur and cur ~= Workspace do
-        if CollectionService:HasTag(cur, "ChristmasHouseChestSpot") then return true end
-        cur = cur.Parent
-    end
-    local pos = PosOf(inst)
-    if not pos and inst:IsA("ProximityPrompt") and inst.Parent then
-        local pp = inst.Parent
-        pos = (pp:IsA("BasePart") and pp.Position) or (pp:IsA("Attachment") and pp.WorldPosition) or nil
-    end
-    if not pos then return false end
-    local dh = XMAS.NearestTagDist("ChristmasHouseChestSpot", pos)
-    if dh > 35 then return false end
-    return dh < XMAS.NearestTagDist("ChristmasBossChestSpot", pos)
-end
-
--- Cofre del boss que ACABAS de matar: el punto "ChristmasBossChestSpot" más cercano a donde murió.
--- No depende de nombres. Los cofres de la CASA navideña nunca se tocan.
-function XMAS.NearestChestSpot(pos, maxDist)
-    local best, bestD = nil, maxDist
-    for _, o in ipairs(CollectionService:GetTagged("ChristmasBossChestSpot")) do
-        if o:IsDescendantOf(Workspace) then
-            local p = PosOf(o)
-            if p and (p - pos).Magnitude < bestD then best, bestD = o, (p - pos).Magnitude end
-        end
-    end
-    return best
-end
-
--- Prompt de interacción del cofre: en el propio punto o en piezas a menos de 40 studs
-function XMAS.PromptNear(spot)
-    local sp = PosOf(spot)
-    if not sp then return nil end
-    local found = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
-    if found and found.Enabled and not XMAS.IsHouse(found) then return found end
-    local best, bestD = nil, 40
-    local ok, parts = pcall(function() return Workspace:GetPartBoundsInRadius(sp, 40) end)
-    if ok and parts then
-        for _, part in ipairs(parts) do
-            local pr = part:FindFirstChildWhichIsA("ProximityPrompt", true)
-            if pr and pr.Enabled and not XMAS.IsHouse(pr) then
-                local d = (part.Position - sp).Magnitude
-                if d < bestD then best, bestD = pr, d end
-            end
-        end
-    end
-    return best
-end
-
--- Va al cofre y lo activa: cerca del prompt, sin tiempo de espera ni línea de visión (valores locales)
-function XMAS.UsePrompt(spot, prompt)
-    if XMAS.IsHouse(prompt) or XMAS.IsHouse(spot) then return false end -- nunca a la casa navideña
+-- Elige el punto más cercano con prompt activo (si matchBoss, prefiere el del boss elegido)
+function XMAS.Pick(tag, matchBoss)
     local hrp = GetHRP()
-    local part = prompt.Parent
-    local ppos = (part and part:IsA("BasePart") and part.Position)
-        or (part and part:IsA("Attachment") and part.WorldPosition) or PosOf(spot)
-    if hrp and ppos then
-        local dir = Vector3.new(hrp.Position.X - ppos.X, 0, hrp.Position.Z - ppos.Z)
-        dir = dir.Magnitude > 0.5 and dir.Unit or Vector3.new(0, 0, 1)
-        local dest = ppos + dir * 4 + Vector3.new(0, 3, 0)
-        hrp.CFrame = CFrame.lookAt(dest, Vector3.new(ppos.X, dest.Y, ppos.Z))
-        hrp.AssemblyLinearVelocity = Vector3.zero
-    end
-    task.wait(0.25)
-    pcall(function()
-        prompt.HoldDuration = 0
-        prompt.RequiresLineOfSight = false
-        prompt.MaxActivationDistance = math.max(prompt.MaxActivationDistance, 25)
-    end)
-    if type(fireproximityprompt) == "function" then
-        pcall(fireproximityprompt, prompt)
-    else
-        pcall(function() prompt:InputHoldBegin(); task.wait(0.1); prompt:InputHoldEnd() end)
-    end
-end
-
--- Al morir un boss navideño que tú atacaste: busca entre los 5 cofres de boss el que tenga su
--- interacción activa y esté más cerca de donde murió, y lo reclama. Los cofres de la CASA nunca.
-function XMAS.ClaimAfterKill(info)
-    if not info or not info.xmas or XMAS.claiming then return end
-    XMAS.claiming = true
-    local pos = info.pos
-    local deadline, fired = os.clock() + 12, 0
-    while os.clock() < deadline and State.Alive and fired < 3 do
-        local best, bestPrompt, bestD = nil, nil, math.huge
-        for _, spot in ipairs(CollectionService:GetTagged("ChristmasBossChestSpot")) do
-            if spot:IsDescendantOf(Workspace) and not XMAS.IsHouse(spot) then
-                local sp = PosOf(spot)
-                local pr = sp and XMAS.PromptNear(spot)
-                if pr then
-                    local d = pos and (sp - pos).Magnitude or 0
-                    if d < bestD then best, bestPrompt, bestD = spot, pr, d end
-                end
-            end
-        end
-        if best then
-            XMAS.UsePrompt(best, bestPrompt)
-            fired = fired + 1
-            task.wait(0.8)
-        else
-            -- aún no aparece su interacción: acércate al cofre más cercano y espera
-            local near = pos and XMAS.NearestChestSpot(pos, math.huge)
-            local hrp, sp = GetHRP(), near and PosOf(near)
-            if hrp and sp then
-                local dest = OutsidePos(near, hrp.Position) or (sp + Vector3.new(0, 4, 0))
-                hrp.CFrame = CFrame.lookAt(dest, Vector3.new(sp.X, dest.Y, sp.Z))
-                hrp.AssemblyLinearVelocity = Vector3.zero
-            end
-            task.wait(0.6)
-        end
-    end
-    XMAS.claiming = false
-    if fired > 0 then Notify("Navidad", "Cofre del boss: interacción enviada (" .. fired .. ").") end
-end
-
-function XMAS.Count()
-    local n = 0
-    for _, b in ipairs(XMAS.bosses) do
-        if XMAS.sel[b] then n = n + 1 end
-    end
-    return n
-end
-
--- solo los cofres de los bosses que elegiste (puedes elegir varios)
-function XMAS.IsAllowedChest(inst)
-    if XMAS.Count() == 0 then return false end
-    local owner = XMAS.OwnerOf(inst)
-    return owner ~= nil and XMAS.sel[owner] == true
-end
-
-function XMAS.Candidates()
-    local list = {}
-    for _, cat in pairs(XMAS.cats) do
-        if cat.on then
-            for _, tag in ipairs(cat.tags) do
-                for _, o in ipairs(CollectionService:GetTagged(tag)) do
-                    if o:IsDescendantOf(Workspace) and not XMAS.IsHouse(o) and (not cat.owned or XMAS.IsAllowedChest(o)) then
-                        list[#list + 1] = o
+    if not hrp then return nil end
+    local now = os.clock()
+    local key = string.lower(XMAS.boss):gsub("%s", "")
+    local first = string.lower(XMAS.boss):match("^(%S+)")
+    local all, matched = {}, {}
+    for _, o in ipairs(CollectionService:GetTagged(tag)) do
+        if o:IsDescendantOf(Workspace) and (XMAS.visited[o] or 0) <= now then
+            local prompt = XMAS.PromptOf(o)
+            local pos = PosOf(o)
+            if prompt and prompt.Enabled and pos then
+                local e = { o = o, prompt = prompt, pos = pos, d = (hrp.Position - pos).Magnitude }
+                all[#all + 1] = e
+                if matchBoss then
+                    local cur = o
+                    while cur and cur ~= Workspace do
+                        local n = string.lower(cur.Name):gsub("%s", "")
+                        if string.find(n, key, 1, true) or (first and string.find(n, first, 1, true)) then
+                            matched[#matched + 1] = e
+                            break
+                        end
+                        cur = cur.Parent
                     end
                 end
             end
         end
     end
-    return list
+    local list = (#matched > 0) and matched or all
+    local best
+    for _, e in ipairs(list) do
+        if not best or e.d < best.d then best = e end
+    end
+    return best
+end
+
+-- Te pone junto al punto (no dentro) y activa el prompt
+function XMAS.Claim(e, cooldown)
+    XMAS.visited[e.o] = os.clock() + cooldown
+    StandNear(e.pos, e.prompt)
+    task.wait(0.25)
+    for _ = 1, 4 do
+        local prompt = e.prompt
+        if not (prompt and prompt.Parent) then break end
+        pcall(function() prompt.HoldDuration = 0 end)
+        if type(fireproximityprompt) == "function" then
+            pcall(fireproximityprompt, prompt)
+        else
+            pcall(function()
+                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                task.wait(0.1)
+                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+            end)
+        end
+        task.wait(0.3)
+    end
 end
 
 function XMAS.Step()
-    local hrp = GetHRP()
-    if not hrp then return end
-    local now = os.clock()
-    local best, bestPos, bestD = nil, nil, math.huge
-    for _, o in ipairs(XMAS.Candidates()) do
-        if (XMAS.visited[o] or 0) <= now then
-            local pos = PosOf(o)
-            if pos then
-                local d = (hrp.Position - pos).Magnitude
-                if d < bestD then best, bestPos, bestD = o, pos, d end
-            end
+    local boss, bossAlive = nil, false
+    if XMAS.bossOn then
+        boss = XMAS.FindBoss()
+        if boss then
+            local hp = GetBossHealth(boss)
+            bossAlive = (hp == nil or hp > 0)
         end
     end
-    if not best then return end
-    local dest = OutsidePos(best, hrp.Position) or (bestPos + Vector3.new(0, 4, 0))
-    hrp.CFrame = CFrame.lookAt(dest, Vector3.new(bestPos.X, dest.Y, bestPos.Z))
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    task.wait(0.15)
-    local model = best:FindFirstAncestorOfClass("Model")
-    local prompt = best:FindFirstChildWhichIsA("ProximityPrompt", true)
-        or (model and model:FindFirstChildWhichIsA("ProximityPrompt", true))
-    if prompt and type(fireproximityprompt) == "function" then pcall(fireproximityprompt, prompt) end
-    local click = best:FindFirstChildWhichIsA("ClickDetector", true)
-        or (model and model:FindFirstChildWhichIsA("ClickDetector", true))
-    if click and type(fireclickdetector) == "function" then pcall(fireclickdetector, click) end
-    XMAS.visited[best] = now + XMAS.cooldown
+    -- 1) regalos del calendario de adviento
+    if XMAS.adventOn then
+        local e = XMAS.Pick("AdventCalendarPrompt", false)
+        if e then return XMAS.Claim(e, XMAS.adventCooldown) end
+    end
+    -- 2) cofre del boss (solo del boss, nunca los de la casa); no interrumpe la pelea
+    if XMAS.chestOn and not bossAlive then
+        local e = XMAS.Pick("ChristmasBossChestSpot", true)
+        if e then return XMAS.Claim(e, XMAS.chestCooldown) end
+    end
+    -- 3) matar SOLO el boss elegido
+    if bossAlive then
+        local hb = boss:FindFirstChild("BossDamageHitbox", true)
+        if not (hb and hb:IsA("BasePart")) then hb = MakeHitbox(boss) end
+        if hb then AttackTarget(boss, hb) end
+    end
 end
 
 function XMAS.Refresh()
-    local any = false
-    for _, c in pairs(XMAS.cats) do
-        if c.on then any = true end
-    end
-    State.AutoChristmasSpots = any
-    if not any then
+    State.AutoChristmasBoss = XMAS.bossOn
+    State.AutoChristmasSpots = XMAS.chestOn or XMAS.adventOn
+    if not (XMAS.bossOn or XMAS.chestOn or XMAS.adventOn) then
         XMAS.gen = XMAS.gen + 1
         XMAS.running = false
         return
@@ -1809,107 +1236,25 @@ function XMAS.Refresh()
     XMAS.running = true
     local gen = XMAS.gen
     task.spawn(function()
-        while State.Alive and gen == XMAS.gen and State.AutoChristmasSpots do
+        while State.Alive and gen == XMAS.gen do
             pcall(XMAS.Step)
-            task.wait(0.4)
+            task.wait(0.05)
         end
         if gen == XMAS.gen then XMAS.running = false end
     end)
 end
 
-function XMAS.SetCat(name, on)
-    XMAS.cats[name].on = on and true or false
-    XMAS.Refresh()
-end
-
-function XMAS.StopSpots()
-    for _, c in pairs(XMAS.cats) do c.on = false end
-    XMAS.Refresh()
-end
-
--- Boss: usa el Auto Farm de bosses con SOLO los 5 bosses navideños
--- (La vigilancia de apariciones la hace BOSSKEY.Watch mientras el farm de bosses está encendido.)
-function XMAS.Arm() end
-function XMAS.Disarm() end
-
--- Aplica el boss elegido ("Todos" o uno solo). Los bosses de playa quedan apagados,
--- así que NO te teletransporta a ningún otro boss que no hayas elegido.
-function XMAS.ApplyTarget()
-    for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
-    for _, n in ipairs(XMAS.bosses) do
-        State.BossSelection[n] = XMAS.sel[n] == true
-    end
-    State.ChristmasAll = (XMAS.Count() == #XMAS.bosses)
-end
-
--- Elegir / quitar los 5 a la vez (y reflejarlo en los interruptores)
-function XMAS.SetAll(on)
-    for _, n in ipairs(XMAS.bosses) do
-        XMAS.sel[n] = on
-        local t = XMAS.toggles[n]
-        if t then pcall(function() t:Set(on) end) end
-    end
-    if XMAS.prevSel then
-        XMAS.ApplyTarget()
-    elseif XMAS.wantBoss and on then
-        XMAS.StartBoss()
-    end
-end
-
-function XMAS.StartBoss()
-    XMAS.wantBoss = true
-    if XMAS.prevSel then return end
-    if XMAS.Count() == 0 then
-        Notify("Navidad", "Elige primero al menos un boss de la lista «Elegir: …».")
-        return
-    end
-    XMAS.prevSel = {}
-    for k, v in pairs(State.BossSelection) do XMAS.prevSel[k] = v end
-    State.ChristmasMode = true
-    XMAS.ApplyTarget()
-    XMAS.ownsFarm = not State.AutoFarmBoss
-    State.AutoChristmasBoss = true
-    StartBossFarm()
-    XMAS.Arm()
-    if #GetBossList() == 0 then
-        Notify("Navidad", "Armado: cuando aparezca el boss elegido te teletransporto a atacarlo.")
-    end
-end
-
-function XMAS.StopBoss()
-    XMAS.wantBoss = false
-    XMAS.Disarm()
-    State.ChristmasMode, State.ChristmasAll = false, false
-    State.AutoChristmasBoss = false
-    if XMAS.prevSel then
-        for k, v in pairs(XMAS.prevSel) do State.BossSelection[k] = v end
-        XMAS.prevSel = nil
-    end
-    if XMAS.ownsFarm then State.AutoFarmBoss = false end
-    XMAS.ownsFarm = false
-end
-
 function XMAS.StopAll()
-    XMAS.StopSpots()
-    XMAS.StopBoss()
+    XMAS.bossOn, XMAS.chestOn, XMAS.adventOn = false, false, false
+    XMAS.Refresh()
 end
-
--- Filtro del Auto Farm de bosses: en modo Navidad solo va al cofre del boss elegido;
--- en el farm normal NO te manda a cofres de bosses navideños.
-CHESTFILTER.fn = function(chest)
-    if XMAS.IsHouse(chest) then return false end -- nunca a los cofres de la casa navideña
-    local owner = XMAS.OwnerOf(chest)
-    if XMAS.prevSel then return owner ~= nil and XMAS.sel[owner] == true end
-    if owner == nil then return true end
-    return State.BossSelection[owner] == true -- cofre de un boss navideño: solo si lo elegiste
-end
-BOSSKEY.onKill = XMAS.ClaimAfterKill -- al matar un boss navideño elegido, va a su cofre
-
+-- >>> FIN PARTE 4 (sigue la Parte 5) <<<
+-- >>> PARTE 5/8 <<<
 -- === BARRAS DE VIDA (K ... Dc) ===
 -- Usa FormatNum (el string.format("%d") revienta con vidas enormes),
 -- se actualiza 10 veces/seg y se recrea al reaparecer.
 local healthGui = Instance.new("ScreenGui")
-healthGui.Name = "JeanHealthBars"
+healthGui.Name = "IsaiasHealthBars"
 healthGui.ResetOnSpawn = false
 healthGui.Parent = player:WaitForChild("PlayerGui")
 
@@ -1979,7 +1324,7 @@ local function HPSet(d, name, cur, max)
     local ratio = d.max > 0 and math.clamp(cur / d.max, 0, 1) or 0
     d.fill.Size = UDim2.fromScale(ratio, 1)
     d.fill.BackgroundColor3 = Color3.fromRGB(255 * (1 - ratio), 200 * ratio, 0)
-    d.label.Text = FormatNum(cur) .. " / " .. FormatNum(d.max) -- solo la vida, sin nombre
+    d.label.Text = string.format("%s  %s / %s", name, FormatNum(cur), FormatNum(d.max))
     d.gui.Enabled = cur > 0
 end
 
@@ -2075,124 +1420,104 @@ local function RebirthReport()
 end
 
 -- === CALCULADORA (fuerza / durabilidad / renacimientos) ===
--- Cantidades REALES: valor actual completo (con separadores de miles) y lo ganado desde que
--- empezó la medición, sumando cada subida exacta del valor (evento Changed, no por muestreo).
--- Al renacer, fuerza y durabilidad bajan: esa caída no se resta. Proyecta por hora/día/semana/mes.
-local CALC = {
-    t0 = nil, cur = {}, gain = { str = 0, dur = 0, reb = 0 }, hooked = {}, paragraph = nil, lastUi = 0,
-    stats = { { "str", "Fuerza", "Strength" }, { "dur", "Durabilidad", "Durability" }, { "reb", "Renacimientos", "Rebirths" } },
-    periods = { { "Hora", 3600 }, { "Día", 86400 }, { "Semana", 604800 }, { "Mes", 2592000 } },
-}
+-- Mide lo ganado desde que cargó el script (o desde "Reiniciar medición") y lo
+-- proyecta por hora, día, semana y mes (mes = 30 días). Solo cuenta aumentos:
+-- al renacer, fuerza y durabilidad bajan y esa caída no se resta.
+local CALC = { t0 = nil, last = {}, gain = { str = 0, dur = 0, reb = 0 }, paragraph = nil, lastUi = 0 }
+local CALC_PERIODS = { { "Hora", 3600 }, { "Día", 86400 }, { "Semana", 604800 }, { "Mes", 2592000 } }
 
--- 1634292689097929 -> "1,634,292,689,097,929"
-function CALC.Full(n)
-    if type(n) ~= "number" or n ~= n then return "0" end
-    if n == math.huge then return "inf" end
-    local digits = string.format("%.0f", math.abs(n))
-    local out = digits:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-    out = out:gsub("^,", "")
-    return (n < 0 and "-" or "") .. out
-end
-
-function CALC.Fmt(v) -- cifras pequeñas con decimal, grandes abreviadas
-    if v >= 1000 then return FormatNum(v) end
-    local str = string.format("%.1f", v)
-    if str:sub(-2) == ".0" then str = str:sub(1, -3) end
-    return str
-end
-
-function CALC.Time(sec)
-    sec = math.floor(sec)
-    return string.format("%dh %02dm %02ds", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
-end
-
--- Busca el valor por nombre en leaderstats y en el jugador
-function CALC.Find(name)
+-- Busca un valor numérico por nombre en leaderstats y en el jugador
+local function FindStatValue(name)
     local holders = { player:FindFirstChild("leaderstats"), player }
-    for _, h in ipairs(holders) do
-        local v = h and h:FindFirstChild(name)
-        if v and v:IsA("ValueBase") then return v end
+    for _, holder in ipairs(holders) do
+        local v = holder and holder:FindFirstChild(name)
+        if v and v:IsA("ValueBase") then return ToNum(v.Value) end
     end
     local low = string.lower(name)
-    for _, h in ipairs(holders) do
-        if h then
-            for _, c in ipairs(h:GetChildren()) do
-                if c:IsA("ValueBase") and string.find(string.lower(c.Name), low, 1, true) then return c end
+    for _, holder in ipairs(holders) do
+        if holder then
+            for _, c in ipairs(holder:GetChildren()) do
+                if c:IsA("ValueBase") and string.find(string.lower(c.Name), low, 1, true) then
+                    return ToNum(c.Value)
+                end
             end
         end
     end
     return nil
 end
 
--- Engancha el valor: cada subida se suma exacta (sin perder lo ganado justo antes de un renacer)
-function CALC.Hook(key, obj)
-    if CALC.hooked[key] == obj then return end
-    CALC.hooked[key] = obj
-    CALC.cur[key] = ToNum(obj.Value)
-    Track(obj:GetPropertyChangedSignal("Value"):Connect(function()
-        local v = ToNum(obj.Value)
-        local last = CALC.cur[key]
-        if last and v > last and CALC.t0 then CALC.gain[key] = CALC.gain[key] + (v - last) end
-        CALC.cur[key] = v
-    end))
+local function CalcFmt(v)
+    if v >= 1000 then return FormatNum(v) end
+    local s = string.format("%.1f", v)
+    if s:sub(-2) == ".0" then s = s:sub(1, -3) end
+    return s
+end
+
+local function CalcTime(sec)
+    sec = math.floor(sec)
+    return string.format("%dh %02dm %02ds", math.floor(sec / 3600), math.floor((sec % 3600) / 60), sec % 60)
 end
 
 local function CalcUpdate()
-    if not CALC.t0 then CALC.t0 = tick() end
-    for _, st in ipairs(CALC.stats) do
-        local obj = CALC.hooked[st[1]]
-        if not obj or not obj.Parent then
-            local o = CALC.Find(st[3])
-            if o then CALC.Hook(st[1], o) end
-            obj = CALC.hooked[st[1]]
-        end
-        if obj then CALC.cur[st[1]] = ToNum(obj.Value) end
+    local s, d, r = FindStatValue("Strength"), FindStatValue("Durability"), FindStatValue("Rebirths")
+    local L = CALC.last
+    if not CALC.t0 then
+        CALC.t0 = tick()
+    else
+        if s and L.str and s > L.str then CALC.gain.str = CALC.gain.str + (s - L.str) end
+        if d and L.dur and d > L.dur then CALC.gain.dur = CALC.gain.dur + (d - L.dur) end
+        if r and L.reb and r > L.reb then CALC.gain.reb = CALC.gain.reb + (r - L.reb) end
     end
+    L.str, L.dur, L.reb = s, d, r
 end
 
 local function CalcReset()
+    CALC.t0 = nil
+    CALC.last = {}
     CALC.gain = { str = 0, dur = 0, reb = 0 }
-    CALC.t0 = tick()
     CalcUpdate()
     Notify("Calculadora", "Medición reiniciada.")
 end
 
-local function CalcText()
+-- Devuelve filas { nombre, ganado, "Hora: x | Día: x | Semana: x | Mes: x" } o nil si aún mide
+local function CalcRows()
     local elapsed = CALC.t0 and (tick() - CALC.t0) or 0
-    local lines = { "Tiempo medido: " .. CALC.Time(elapsed) }
-    for _, st in ipairs(CALC.stats) do
-        local cur = CALC.cur[st[1]]
-        if cur == nil then
-            lines[#lines + 1] = st[2] .. ": no encontrada en este juego"
-        else
-            local gain = CALC.gain[st[1]]
-            lines[#lines + 1] = string.format("%s: %s (%s)", st[2], CALC.Full(cur), FormatNum(cur))
-            lines[#lines + 1] = string.format("  Ganado: %s (%s)", CALC.Full(gain), FormatNum(gain))
-            if elapsed >= 10 then
-                local rate = gain / elapsed
-                local parts = {}
-                for _, p in ipairs(CALC.periods) do parts[#parts + 1] = p[1] .. ": " .. CALC.Fmt(rate * p[2]) end
-                lines[#lines + 1] = "  " .. table.concat(parts, " | ")
-            else
-                lines[#lines + 1] = "  Midiendo..."
-            end
+    if elapsed < 10 then return nil, elapsed end
+    local rows = {}
+    local function add(name, gain, found)
+        if not found then
+            rows[#rows + 1] = { name, nil, "no encontrada en este juego" }
+            return
         end
+        local rate = gain / elapsed
+        local parts = {}
+        for _, p in ipairs(CALC_PERIODS) do
+            parts[#parts + 1] = p[1] .. ": " .. CalcFmt(rate * p[2])
+        end
+        rows[#rows + 1] = { name, gain, table.concat(parts, " | ") }
+    end
+    add("Fuerza", CALC.gain.str, CALC.last.str ~= nil)
+    add("Durabilidad", CALC.gain.dur, CALC.last.dur ~= nil)
+    add("Renacimientos", CALC.gain.reb, CALC.last.reb ~= nil)
+    return rows, elapsed
+end
+
+local function CalcText()
+    local rows, elapsed = CalcRows()
+    if not rows then return "Midiendo... espera unos segundos." end
+    local lines = { "Tiempo medido: " .. CalcTime(elapsed) }
+    for _, r in ipairs(rows) do
+        lines[#lines + 1] = r[2] and string.format("%s (ganado: %s)", r[1], CalcFmt(r[2])) or r[1]
+        lines[#lines + 1] = "  " .. r[3]
     end
     return table.concat(lines, "\n")
 end
 
 local function CalcNotify()
-    local elapsed = CALC.t0 and (tick() - CALC.t0) or 0
-    if elapsed < 10 then return Notify("Calculadora", "Midiendo... espera unos segundos.") end
-    for _, st in ipairs(CALC.stats) do
-        local cur = CALC.cur[st[1]]
-        if cur ~= nil then
-            local gain = CALC.gain[st[1]]
-            local rate = gain / elapsed
-            local parts = {}
-            for _, p in ipairs(CALC.periods) do parts[#parts + 1] = p[1] .. ": " .. CALC.Fmt(rate * p[2]) end
-            Notify(st[2], "Actual: " .. FormatNum(cur) .. "\nGanado: " .. FormatNum(gain) .. "\n" .. table.concat(parts, "\n"))
-        end
+    local rows = CalcRows()
+    if not rows then return Notify("Calculadora", "Midiendo... espera unos segundos.") end
+    for _, r in ipairs(rows) do
+        Notify(r[1], (r[2] and ("Ganado: " .. CalcFmt(r[2]) .. "\n") or "") .. (r[3]:gsub(" | ", "\n")))
     end
 end
 
@@ -2200,7 +1525,7 @@ end
 local function CalcTick()
     CalcUpdate()
     local now = tick()
-    if CALC.paragraph and now - CALC.lastUi >= 0.9 then -- cada ~1 segundo
+    if CALC.paragraph and now - CALC.lastUi >= 2 then
         CALC.lastUi = now
         local text = CalcText()
         pcall(function() CALC.paragraph:SetDesc(text) end)
@@ -2215,8 +1540,7 @@ local EX = {
 }
 setmetatable(EX.orig, { __mode = "k" })
 EX.shielded = setmetatable({}, { __mode = "k" })
--- >>> FIN PARTE 4 (sigue la Parte 5) <<<
--- >>> PARTE 5/7 <<<
+
 ---------------- Panel de rendimiento ----------------
 function EX.PerfSample(dt)
     local P = EX.perf
@@ -2317,11 +1641,10 @@ function RES.Text()
     local function add(label, v, fmt)
         if v ~= nil then lines[#lines + 1] = label .. ": " .. (fmt and fmt(v) or FormatNum(v)) end
     end
-    local function both(v) return CALC.Full(v) .. " (" .. FormatNum(v) .. ")" end
-    add("Fuerza", RVal(ls, "Strength"), both)
-    add("Durabilidad", RVal(player, "Durability"), both)
-    add("Agilidad", RVal(player, "Agility"), both)
-    add("Renacimientos", RVal(ls, "Rebirths"), both)
+    add("Fuerza", RVal(ls, "Strength"))
+    add("Durabilidad", RVal(player, "Durability"))
+    add("Agilidad", RVal(player, "Agility"))
+    add("Renacimientos", RVal(ls, "Rebirths"))
     add("Multiplicador de renas", RVal(player, "rebirthMultiplier"))
     add("Tokens de renacer", RVal(player, "RebirthTokens"))
     add("Kills", RVal(ls, "Kills"))
@@ -2415,98 +1738,8 @@ local function StartFreeGifts()
         freeGiftThread = nil
     end)
 end
-
-
----------------- Stats exactas de otros jugadores ----------------
--- Lee los valores que el servidor replica de cada jugador (leaderstats y los valores del Player).
--- Lo que el juego no replica a otros clientes se muestra como "no visible".
-local PST = { sel = nil, paragraph = nil, auto = true }
-
-function PST.Names()
-    local t = {}
-    for _, p in ipairs(Players:GetPlayers()) do t[#t + 1] = p.Name end
-    table.sort(t, function(a, b) return string.lower(a) < string.lower(b) end)
-    return #t > 0 and t or { "(sin jugadores)" }
-end
-
-function PST.Val(container, name)
-    local v = container and container:FindFirstChild(name)
-    if v and v:IsA("ValueBase") then return ToNum(v.Value) end
-    return nil
-end
-
-function PST.Text(plr)
-    if not plr or not plr.Parent then return "Elige un jugador (o el jugador salió del servidor)." end
-    local ls = plr:FindFirstChild("leaderstats")
-    local lines = { plr.DisplayName .. " (@" .. plr.Name .. ")" }
-    local function add(label, v)
-        if v == nil then
-            lines[#lines + 1] = label .. ": no visible"
-        else
-            lines[#lines + 1] = string.format("%s: %s (%s)", label, CALC.Full(v), FormatNum(v))
-        end
-    end
-    add("Fuerza", PST.Val(ls, "Strength"))
-    add("Durabilidad", PST.Val(plr, "Durability"))
-    add("Agilidad", PST.Val(plr, "Agility"))
-    add("Renacimientos", PST.Val(ls, "Rebirths"))
-    add("Kills", PST.Val(ls, "Kills"))
-    add("Brawls", PST.Val(ls, "Brawls"))
-    add("Gemas", PST.Val(plr, "Gems"))
-    add("Multiplicador de renas", PST.Val(plr, "rebirthMultiplier"))
-    add("Karma bueno", PST.Val(plr, "goodKarma"))
-    add("Karma malo", PST.Val(plr, "evilKarma"))
-    add("Medallas", PST.Val(plr, "Medals"))
-    add("Puntos de clan", PST.Val(plr, "ClanPoints"))
-    local pets = plr:FindFirstChild("petsFolder")
-    if pets then
-        local n = 0
-        for _, sub in ipairs(pets:GetChildren()) do
-            if sub:IsA("Folder") then n = n + #sub:GetChildren() else n = n + 1 end
-        end
-        local cap = PST.Val(plr, "maxPetCapacity")
-        lines[#lines + 1] = "Mascotas: " .. n .. (cap and (" / " .. cap) or "")
-    end
-    local eq = plr:FindFirstChild("equippedPets")
-    if eq then
-        local counts, order = {}, {}
-        for _, h in ipairs(eq:GetChildren()) do
-            local nm = (h:IsA("ObjectValue") and h.Value and h.Value.Name) or h.Name
-            if not counts[nm] then counts[nm] = 0; order[#order + 1] = nm end
-            counts[nm] = counts[nm] + 1
-        end
-        if #order > 0 then
-            local parts = {}
-            for _, nm in ipairs(order) do parts[#parts + 1] = counts[nm] > 1 and (nm .. " x" .. counts[nm]) or nm end
-            lines[#lines + 1] = "Equipadas: " .. table.concat(parts, ", ")
-        end
-    end
-    local ap = plr:FindFirstChild("equippedPowerUp")
-    if ap and ap:IsA("ObjectValue") and ap.Value then lines[#lines + 1] = "Aura: " .. ap.Value.Name end
-    return table.concat(lines, "\n")
-end
-
-function PST.Show()
-    local plr = PST.sel and Players:FindFirstChild(PST.sel)
-    local text = PST.Text(plr)
-    if PST.paragraph then pcall(function() PST.paragraph:SetDesc(text) end) end
-    return text
-end
-
-function PST.Tick() -- cada segundo
-    if PST.auto and PST.paragraph and PST.sel then PST.Show() end
-end
-
-function PST.Copy()
-    local text = PST.Show()
-    if type(setclipboard) == "function" then
-        pcall(setclipboard, text)
-        Notify("Jugadores", "Stats copiadas al portapapeles.")
-    else
-        Notify("Jugadores", "Tu executor no soporta copiar al portapapeles.")
-    end
-end
-
+-- >>> FIN PARTE 5 (sigue la Parte 6) <<<
+-- >>> PARTE 6/8 <<<
 ---------------- Destinos de teletransporte (Zero Degrees, portales, jugadores) ----------------
 -- Todo se lee del mapa en el momento (no hay coordenadas fijas). Usa:
 --   Workspace.ZeroDegreesGym (+ IceUpgrades) · Workspace.mapCrystalsFolder["Zero Degrees Crystal"]
@@ -2741,7 +1974,11 @@ function EX.ShieldCheck(o)
         if not EX.shielded[o] then EX.shielded[o] = { o.Visible, o.TextTransparency } end
         o.Visible = false
         o.TextTransparency = 1
-    elseif EX.shielded[o] = nil
+    elseif EX.shielded[o] then
+        local v = EX.shielded[o]
+        o.Visible = v[1]
+        o.TextTransparency = v[2]
+        EX.shielded[o] = nil
     end
 end
 
@@ -2795,8 +2032,7 @@ function EX.GuardStart()
         end
     end))
 end
--- >>> FIN PARTE 5 (sigue la Parte 6) <<<
--- >>> PARTE 6/7 <<<
+
 ---------------- Vuelo ----------------
 function EX.FlyStop()
     State.Fly = false
@@ -2955,7 +2191,8 @@ end
 
 Track(RunService.Heartbeat:Connect(function(dt) EX.PerfSample(dt) end))
 Track(RunService.Stepped:Connect(function() pcall(EX.ExtraStep) end))
-
+-- >>> FIN PARTE 6 (sigue la Parte 7) <<<
+-- >>> PARTE 7/8 <<<
 ---------------- Escáner de servidor ----------------
 function EX.ScanServer()
     local plist = Players:GetPlayers()
@@ -2964,9 +2201,7 @@ function EX.ScanServer()
         local ls = plr:FindFirstChild("leaderstats")
         local rv = ls and ls:FindFirstChild("Rebirths")
         local sv = ls and ls:FindFirstChild("Strength")
-        local dv = plr:FindFirstChild("Durability")
-        rows[#rows + 1] = { name = plr.Name, reb = rv and ToNum(rv.Value) or 0, str = sv and ToNum(sv.Value) or 0,
-            dur = (dv and dv:IsA("ValueBase")) and ToNum(dv.Value) or nil }
+        rows[#rows + 1] = { name = plr.Name, reb = rv and ToNum(rv.Value) or 0, str = sv and ToNum(sv.Value) or 0 }
     end
     table.sort(rows, function(a, b)
         if a.reb ~= b.reb then return a.reb > b.reb end
@@ -2979,8 +2214,7 @@ function EX.ScanServer()
     }
     for i = 1, math.min(#rows, 15) do
         local r = rows[i]
-        lines[#lines + 1] = string.format("%d. %s | Renas: %s | Fuerza: %s%s", i, r.name,
-            CALC.Full(r.reb), CALC.Full(r.str), r.dur and (" | Dura: " .. CALC.Full(r.dur)) or "")
+        lines[#lines + 1] = string.format("%d. %s | Renas: %s | Fuerza: %s", i, r.name, FormatNum(r.reb), FormatNum(r.str))
     end
     local text = table.concat(lines, "\n")
     if EX.scanParagraph then
@@ -3144,52 +2378,7 @@ local okW, errW = pcall(function()
 end)
 if not okW or not Window then
     warn("[Hub] CreateWindow falló: " .. tostring(errW))
-end
-
--- Botón para reabrir el menú: si lo minimizas, ya no se pierde.
--- 1) botón nativo de WindUI (visible y arrastrable)  2) botón flotante propio como respaldo.
-local OPENBTN = { gui = nil }
-if Window then
-    pcall(function()
-        Window:EditOpenButton({
-            Title = "Jean Hub",
-            Icon = "dumbbell",
-            CornerRadius = UDim.new(0, 16),
-            StrokeThickness = 2,
-            Color = ColorSequence.new(Color3.fromHex("#1e6bff"), Color3.fromHex("#0a1a3a")),
-            OnlyMobile = false,
-            Enabled = true,
-            Draggable = true,
-        })
-    end)
-    pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
-    pcall(function()
-        local gui = Instance.new("ScreenGui")
-        gui.Name = "JeanOpenButton"
-        gui.ResetOnSpawn = false
-        gui.DisplayOrder = 999
-        gui.Parent = player:WaitForChild("PlayerGui")
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.fromOffset(46, 46)
-        btn.Position = UDim2.new(0, 10, 0.5, -23)
-        btn.BackgroundColor3 = Color3.fromHex("#1e6bff")
-        btn.BackgroundTransparency = 0.25
-        btn.Text = "J"
-        btn.TextColor3 = Color3.new(1, 1, 1)
-        btn.Font = Enum.Font.GothamBold
-        btn.TextSize = 22
-        btn.Active = true
-        btn.Draggable = true
-        btn.Parent = gui
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(1, 0)
-        corner.Parent = btn
-        Track(btn.MouseButton1Click:Connect(function()
-            local ok = pcall(function() Window:Toggle() end)
-            if not ok then pcall(function() Window:Open() end) end
-        end))
-        OPENBTN.gui = gui
-    end)
+    Notify("Hub", "No se pudo crear la ventana: " .. tostring(errW))
 end
 
 local function SafeCall(fn, ...)
@@ -3206,7 +2395,7 @@ local function gate(cb)
 end
 
 local function Sw(tab, title, default, cb)
-    return SafeCall(function() return tab:Toggle({ Title = title, Value = default and true or false, Callback = gate(cb) }) end)
+    SafeCall(function() tab:Toggle({ Title = title, Value = default and true or false, Callback = gate(cb) }) end)
 end
 local function Btn(tab, title, cb)
     SafeCall(function() tab:Button({ Title = title, Callback = cb }) end)
@@ -3229,14 +2418,12 @@ if Window then
     -- FARM & REPS
     ------------------------------------------------------------------
     local tabFarm = NewTab("Farm & Reps", "dumbbell")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabFarm then
         Drop(tabFarm, "Velocidad de Reps", { "Normal", "Fast", "Ultra", "Custom" }, "Normal", function(o)
             State.RepMode = (o == "Fast" and "fast") or (o == "Ultra" and "ultra") or (o == "Custom" and "custom") or "normal"
         end)
-        Sld(tabFarm, "Custom: reps por disparo", 1, 500, 40, function(v) State.RepBatch = v end)
-        Sld(tabFarm, "Custom: pausa entre disparos (ms, 0 = cada fotograma)", 0, 200, 0, function(v) State.RepDelay = v / 1000 end)
-        Sw(tabFarm, "Auto-ajuste por ping (sube y baja la velocidad solo)", true, function(e) State.RepAuto = e end)
+        Sld(tabFarm, "Custom: reps por ciclo", 10, 200, 60, function(v) State.RepBatch = v end)
+        Sld(tabFarm, "Custom: pausa (ms)", 5, 200, 30, function(v) State.RepDelay = v / 1000 end)
         Drop(tabFarm, "Ejercicio / herramienta", { "Auto", "Weight", "Pushups", "Situps", "Handstands" }, "Weight", function(o)
             State.ToolName = o
         end)
@@ -3259,13 +2446,11 @@ if Window then
             end
         end)
     end
-    end)
 
     ------------------------------------------------------------------
     -- REBIRTHS
     ------------------------------------------------------------------
     local tabReb = NewTab("Rebirths", "refresh-cw")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabReb then
         Sw(tabReb, "Auto Rebirth Normal", false, function(e)
             State.AutoFarmingNormal = e
@@ -3284,13 +2469,11 @@ if Window then
         Sw(tabReb, "Detener al llegar a la meta", false, function(e) State.RebirthTargetEnabled = e end)
         Inp(tabReb, "Meta de renacimientos", "ej: 5000 o 2.5K", function(txt) State.RebirthTargetValue = ToNum(txt) end)
     end
-    end)
 
     ------------------------------------------------------------------
     -- PETS
     ------------------------------------------------------------------
     local tabPets = NewTab("Pets", "paw-print")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabPets then
         Inp(tabPets, "Mascotas a vender", "nombres separados por coma", function(txt)
             State.AutoSell.SelectedPets = ParseNames(txt)
@@ -3308,21 +2491,19 @@ if Window then
         Drop(tabPets, "Perk para equipar los mejores", BEST.labels, BEST.labels[1], function(o)
             State.BestPerk = BEST.map[o]
         end)
-        Sld(tabPets, "Espacios de mascotas (al renacer y al equipar las mejores)", 1, 20, 12, function(v) State.BestCount = v end)
-        Btn(tabPets, "Equipar mascotas de reps (cualquiera con perk de reps)", function()
-            task.spawn(BEST.EquipPets, "__rep", State.BestCount or 12)
+        Sld(tabPets, "Cantidad de mascotas a equipar", 1, 20, 12, function(v) State.BestCount = v end)
+        Btn(tabPets, "Equipar las mejores mascotas", function()
+            task.spawn(BEST.EquipPets, State.BestPerk or "strengthGainPercent", State.BestCount or 12)
         end)
-        Btn(tabPets, "Equipar la mejor aura de reps", function()
-            task.spawn(BEST.EquipAura, "__rep")
+        Btn(tabPets, "Equipar la mejor aura (momentum)", function()
+            task.spawn(BEST.EquipAura, "momentumGainPercent")
         end)
     end
-    end)
 
     ------------------------------------------------------------------
     -- PACK DEL CAOS
     ------------------------------------------------------------------
     local tabChaos = NewTab("Pack del Caos", "flame")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabChaos then
         Sw(tabChaos, "Equipar Pack Vida (Mighty Monster)", false, function(e)
             if e then
@@ -3341,14 +2522,11 @@ if Window then
         Btn(tabChaos, "Equipar Vida una vez", function() pcall(function() EquipChaosPack("vida") end) end)
         Btn(tabChaos, "Equipar Daño una vez", function() pcall(function() EquipChaosPack("dano") end) end)
     end
-    end)
--- >>> FIN PARTE 6 (sigue la Parte 7) <<<
--- >>> PARTE 7/7 <<<
+
     ------------------------------------------------------------------
     -- KILLS & BRAWL
     ------------------------------------------------------------------
     local tabKills = NewTab("Kills & Brawl", "skull")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabKills then
         Sw(tabKills, "Auto Kill Jugadores", false, function(e)
             State.AutoKill = e
@@ -3360,11 +2538,10 @@ if Window then
             State.KillTarget = plr and plr.Name or nil
             Notify("Target Kill", plr and ("Objetivo: " .. plr.Name) or "Jugador no encontrado.")
         end)
-        KILL.toggle = Sw(tabKills, "Target Kill (te pega al objetivo hasta matarlo)", false, function(e)
+        Sw(tabKills, "Target Kill", false, function(e)
             State.KillTargetEnabled = e
             if e then StartAutoKill() end
         end)
-        Sw(tabKills, "Apagar Target Kill al matar al objetivo", true, function(e) State.KillStopOnKill = e end)
         Sw(tabKills, "Fast Punch", false, function(e)
             State.FastPunch = e
             if e then StartFastPunch() end
@@ -3376,46 +2553,31 @@ if Window then
         Inp(tabKills, "Agregar a whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, true) end)
         Inp(tabKills, "Quitar de whitelist", "nombre del jugador", function(txt) WhitelistPlayer(txt, false) end)
     end
-    end)
 
     ------------------------------------------------------------------
-    -- BOSSES
+    -- BOSSES (solo bosses de playa; lo de Navidad está en su pestaña)
     ------------------------------------------------------------------
     local tabBoss = NewTab("Bosses", "swords")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabBoss then
         Sw(tabBoss, "Auto Farm Bosses", false, function(e)
             if e then StartBossFarm() else StopBossFarm() end
         end)
         for _, bossName in ipairs({ "Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "RainbowBoss" }) do
-            Sw(tabBoss, "Atacar " .. BOSSN.Label(bossName), true, function(e) State.BossSelection[bossName] = e end)
+            Sw(tabBoss, "Atacar " .. bossName, true, function(e) State.BossSelection[bossName] = e end)
         end
         local BEACH_LIST = { "Boss1", "Boss2", "Boss3", "Boss4", "Boss5", "RainbowBoss" }
-        local XMAS_LIST = { "Cookie Crusher", "Frostfang Yeti", "Peppermint Commander", "Krampus Warlord", "North Star Titan" }
         Sw(tabBoss, "Todos los bosses de playa", true, function(e)
             for _, n in ipairs(BEACH_LIST) do State.BossSelection[n] = e end
         end)
-        Sw(tabBoss, "Todos los bosses navideños", false, function(e)
-            for _, n in ipairs(XMAS_LIST) do State.BossSelection[n] = e end
-        end)
-        for _, n in ipairs(XMAS_LIST) do
-            Sw(tabBoss, "Atacar " .. BOSSN.Label(n), false, function(e) State.BossSelection[n] = e end)
-        end
-        Sw(tabBoss, "Atacar bosses de playa con nombre no reconocido", true, function(e) State.BossUnknown = e end)
         Sw(tabBoss, "Teletransportar detrás del boss", false, function(e) State.BossBehind = e end)
         Sld(tabBoss, "Tamaño del hitbox", 12, 60, 12, function(v) State.BossHitbox = v end)
-        SafeCall(function()
-            BOSSN.paragraph = tabBoss:Paragraph({ Title = "Bosses detectados", Desc = "Pulsa «Detectar bosses del servidor»." })
-        end)
-        Btn(tabBoss, "Detectar bosses del servidor", BOSSN.Scan)
     end
-    end)
-
+-- >>> FIN PARTE 7 (sigue la Parte 8) <<<
+    -- >>> PARTE 8/8 <<<
     ------------------------------------------------------------------
     -- JUGADOR
     ------------------------------------------------------------------
     local tabPlayer = NewTab("Jugador", "user")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabPlayer then
         Sld(tabPlayer, "Velocidad", 16, 250, 16, function(v) State.WalkSpeed = v; ApplyMovement() end)
         Sld(tabPlayer, "Salto", 50, 300, 50, function(v) State.JumpPower = v; ApplyMovement() end)
@@ -3438,13 +2600,11 @@ if Window then
         Btn(tabPlayer, "Optimizar rendimiento", OptimizeGraphics)
         Btn(tabPlayer, "Restaurar gráficos", RestoreGraphics)
     end
-    end)
 
     ------------------------------------------------------------------
     -- TELEPORT (Zero Degrees, portales, jugadores)
     ------------------------------------------------------------------
     local tabTp = NewTab("Teleport", "map-pin")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabTp then
         DEST.Refresh()
         local ddDest = SafeCall(function()
@@ -3498,13 +2658,11 @@ if Window then
             if ddPlr and ddPlr.Refresh then pcall(function() ddPlr:Refresh(DEST.PlayerNames()) end) end
         end)
     end
-    end)
 
     ------------------------------------------------------------------
     -- UTILIDADES
     ------------------------------------------------------------------
     local tabUtil = NewTab("Utilidades", "wrench")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabUtil then
         Btn(tabUtil, "Guardar posición del portal", SavePortalPos)
         Btn(tabUtil, "Ir al portal", TeleportToPortal)
@@ -3524,41 +2682,31 @@ if Window then
         end)
         Btn(tabUtil, "Ver renas / ping / FPS", RebirthReport)
     end
-    end)
 
     ------------------------------------------------------------------
-    -- EVENTO NAVIDAD (optimizado)
+    -- EVENTO NAVIDAD (boss elegido, cofre del boss y regalos del calendario)
     ------------------------------------------------------------------
     local tabXmas = NewTab("Evento Navidad", "gift")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabXmas then
-        Sw(tabXmas, "Auto Christmas Boss (solo bosses navideños)", false, function(e)
-            if e then XMAS.StartBoss() else XMAS.StopBoss() end
+        Drop(tabXmas, "Boss a matar", XMAS.bosses, XMAS.boss, function(o) XMAS.boss = o end)
+        Sw(tabXmas, "Auto matar el boss elegido", false, function(e)
+            XMAS.bossOn = e
+            XMAS.Refresh()
         end)
-        for _, n in ipairs(XMAS.bosses) do
-            XMAS.toggles[n] = Sw(tabXmas, "Elegir: " .. BOSSN.Label(n), false, function(e)
-                XMAS.sel[n] = e
-                if XMAS.prevSel then
-                    XMAS.ApplyTarget() -- cambia en vivo si ya está encendido
-                elseif XMAS.wantBoss and XMAS.Count() > 0 then
-                    XMAS.StartBoss() -- ya lo habías encendido: arranca al elegir
-                end
-            end)
-        end
-        Btn(tabXmas, "Elegir los 5 bosses", function() XMAS.SetAll(true) end)
-        Btn(tabXmas, "Quitar todos", function() XMAS.SetAll(false) end)
-        Sw(tabXmas, "Auto puntos de misión (ChristmasQuestSpot)", false, function(e) XMAS.SetCat("quest", e) end)
-        Sw(tabXmas, "Auto cofre del boss elegido (solo ese cofre)", false, function(e) XMAS.SetCat("chests", e) end)
-        Sw(tabXmas, "Auto Calendario de Adviento", false, function(e) XMAS.SetCat("advent", e) end)
-        Sld(tabXmas, "Segundos entre visitas al mismo punto", 5, 120, 20, function(v) XMAS.cooldown = v end)
+        Sw(tabXmas, "Auto reclamar cofre del boss", false, function(e)
+            XMAS.chestOn = e
+            XMAS.Refresh()
+        end)
+        Sw(tabXmas, "Auto reclamar regalos del calendario", false, function(e)
+            XMAS.adventOn = e
+            XMAS.Refresh()
+        end)
     end
-    end)
 
     ------------------------------------------------------------------
     -- TURBO PUNCH
     ------------------------------------------------------------------
     local tabTurbo = NewTab("Turbo Punch", "zap")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabTurbo then
         Sw(tabTurbo, "Auto Punch (Fast Punch)", false, function(e)
             State.FastPunch = e
@@ -3588,13 +2736,11 @@ if Window then
             if e then EX.GuardStart() else EX.c0 = {} end
         end)
     end
-    end)
 
     ------------------------------------------------------------------
     -- RENDIMIENTO (FPS boost, OLED, panel en vivo)
     ------------------------------------------------------------------
     local tabPerf = NewTab("Rendimiento", "gauge")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabPerf then
         SafeCall(function()
             EX.paragraph = tabPerf:Paragraph({ Title = "Estadísticas en vivo", Desc = "Midiendo..." })
@@ -3621,13 +2767,11 @@ if Window then
         end)
         Btn(tabPerf, "Purgar memoria (GC)", EX.Purge)
     end
-    end)
 
     ------------------------------------------------------------------
     -- EXTRAS (vuelo, tamaño, anti-ragdoll, cosméticos)
     ------------------------------------------------------------------
     local tabExtra = NewTab("Extras", "sparkles")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabExtra then
         Sw(tabExtra, "Volar", false, function(e)
             State.Fly = e
@@ -3657,53 +2801,22 @@ if Window then
             EX.SetHideName(e)
         end)
     end
-    end)
 
     ------------------------------------------------------------------
     -- ESCÁNER DE SERVIDOR
     ------------------------------------------------------------------
     local tabScan = NewTab("Escáner", "radar")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabScan then
         SafeCall(function()
             EX.scanParagraph = tabScan:Paragraph({ Title = "Escáner de servidor", Desc = "Pulsa «Escanear servidor»." })
         end)
         Btn(tabScan, "Escanear servidor", EX.ScanServer)
     end
-    end)
-
-    ------------------------------------------------------------------
-    -- JUGADORES (stats exactas de otros)
-    ------------------------------------------------------------------
-    local tabPl = NewTab("Jugadores", "users")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
-    if tabPl then
-        local ddPl = SafeCall(function()
-            return tabPl:Dropdown({
-                Title = "Jugador",
-                Values = PST.Names(),
-                Callback = gate(function(o) PST.sel = o; PST.Show() end),
-            })
-        end)
-        SafeCall(function() PST.paragraph = tabPl:Paragraph({ Title = "Stats exactas", Desc = "Elige un jugador." }) end)
-        Inp(tabPl, "Buscar jugador por nombre", "nombre o parte del nombre", function(txt)
-            local p = FindPlayerByName(txt)
-            if p then PST.sel = p.Name; PST.Show() else Notify("Jugadores", "Jugador no encontrado.") end
-        end)
-        Btn(tabPl, "Ver stats ahora", function() PST.Show() end)
-        Btn(tabPl, "Actualizar lista de jugadores", function()
-            if ddPl and ddPl.Refresh then pcall(function() ddPl:Refresh(PST.Names()) end) end
-        end)
-        Btn(tabPl, "Copiar stats al portapapeles", PST.Copy)
-        Sw(tabPl, "Actualizar cada segundo", true, function(e) PST.auto = e end)
-    end
-    end)
 
     ------------------------------------------------------------------
     -- CALCULADORA (fuerza / durabilidad / renacimientos)
     ------------------------------------------------------------------
     local tabCalc = NewTab("Calculadora", "calculator")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabCalc then
         SafeCall(function()
             CALC.paragraph = tabCalc:Paragraph({
@@ -3714,37 +2827,29 @@ if Window then
         Btn(tabCalc, "Ver en notificaciones", CalcNotify)
         Btn(tabCalc, "Reiniciar medición", CalcReset)
     end
-    end)
 
     ------------------------------------------------------------------
     -- RECURSOS y MISIONES (solo lectura)
     ------------------------------------------------------------------
     local tabRes = NewTab("Recursos", "wallet")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabRes then
         SafeCall(function() RES.paragraph = tabRes:Paragraph({ Title = "Recursos y monedas", Desc = "Cargando..." }) end)
         SafeCall(function() RES.qparagraph = tabRes:Paragraph({ Title = "Misiones", Desc = "Cargando..." }) end)
         Btn(tabRes, "Actualizar ahora", function() RES.lastUi = 0; RES.Tick() end)
     end
-    end)
 
     ------------------------------------------------------------------
     -- AJUSTES (color del menú)
     ------------------------------------------------------------------
     local tabSet = NewTab("Ajustes", "settings")
-    SafeCall(function() -- si esta pestaña falla, el resto del menú sigue funcionando
     if tabSet then
         Drop(tabSet, "Color del menú", { "Azul", "Rojo", "Blanco", "Verde", "Amarillo" }, "Azul", function(c)
             pcall(function() WindUI:SetTheme(c) end)
-        end)
-        Sw(tabSet, "Botón flotante para abrir el menú", true, function(e)
-            if OPENBTN.gui then OPENBTN.gui.Enabled = e end
         end)
         Btn(tabSet, "Detener script (apagar todo)", function()
             if env.JeanHubDestroy then pcall(env.JeanHubDestroy) end
         end)
     end
-    end)
 end
 uiReady = true
 
@@ -3786,7 +2891,6 @@ Track(RunService.Heartbeat:Connect(function()
         pcall(CalcTick)
         pcall(EX.PerfTick)
         pcall(RES.Tick)
-        pcall(PST.Tick)
     end
 end))
 
@@ -3817,7 +2921,6 @@ env.JeanHubDestroy = function()
     HPClear(HP.boss)
     pcall(EX.Cleanup)
     pcall(function() healthGui:Destroy() end)
-    pcall(function() if OPENBTN.gui then OPENBTN.gui:Destroy() end end)
     pcall(function() if Window and Window.Destroy then Window:Destroy() end end)
     env.JeanHubDestroy = nil
     Notify("Hub", "Script detenido correctamente.")
@@ -3829,5 +2932,5 @@ Track(player.AncestryChanged:Connect(function()
     end
 end))
 
-Notify("JEAN HUB PRIV v1", "Cargado correctamente. Créditos: Jean.")
--- >>> FIN: ya pegaste las 7 partes <<<
+Notify("Jean HUB PRIV v1", "Cargado correctamente. Créditos: Jean.")
+-- >>> FIN: ya pegaste las 8 partes <<<
