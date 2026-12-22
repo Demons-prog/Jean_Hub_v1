@@ -1,8 +1,8 @@
--- >>> PARTE 1/6 <<<
+-- >>> PARTE 1/7 <<<
 --==================================================
 -- JEAN HUB PRIV v1 (WINDUI) - Completo y corregido
 -- UI: WindUI | Créditos: Jean
--- Pega las 6 partes EN ORDEN, una debajo de otra, en un solo archivo.
+-- Pega las 7 partes EN ORDEN, una debajo de otra, en un solo archivo.
 --==================================================
 
 local env = (getgenv and getgenv()) or _G
@@ -525,7 +525,7 @@ function PETS.Snapshot()
         local ref = nil
         if h:IsA("ObjectValue") and h.Value then
             ref = h.Value
-        else
+     else
             for _, d in ipairs(h:GetDescendants()) do
                 if d:IsA("ObjectValue") and d.Value then ref = d.Value; break end
             end
@@ -633,7 +633,8 @@ local function EquipPetsByName(names, count)
     end
     PETS.EquipList(list, count)
 end
-
+-- >>> FIN PARTE 1 (sigue la Parte 2) <<<
+-- >>> PARTE 2/7 <<<
 -- === CHAOS PACK ===
 local CHAOS_HEALTH = { "Mighty Monster" }
 local CHAOS_DAMAGE = { "Wild Wizard" }
@@ -642,8 +643,7 @@ local function EquipChaosPack(tipo)
     if tipo == "vida" then EquipPetsByName(CHAOS_HEALTH, 12)
     elseif tipo == "dano" then EquipPetsByName(CHAOS_DAMAGE, 12) end
 end
--- >>> FIN PARTE 1 (sigue la Parte 2) <<<
--- >>> PARTE 2/6 <<<
+
 -- === MEJORES MASCOTAS / AURAS POR PERK ===
 -- Perks reales (perksFolder): strengthGainPercent, repTimeBoostPercent, strength,
 -- durability, agility, damage, bossDamagePercent, petXpGainPercent y, en auras,
@@ -1040,6 +1040,8 @@ local BOSSKEY = {
         Boss4 = { "boss4", "legend" }, Boss5 = { "boss5", "mythic" },
     },
     ids = setmetatable({}, { __mode = "k" }), lastWarn = 0, idle = false, seen = {}, onKill = nil,
+    xmasKeys = { ["Cookie Crusher"] = true, ["Frostfang Yeti"] = true, ["Peppermint Commander"] = true,
+        ["Krampus Warlord"] = true, ["North Star Titan"] = true },
 }
 
 function BOSSKEY.Norm(str)
@@ -1182,7 +1184,8 @@ local function MakeHitbox(boss)
     hb.Parent = boss
     return hb
 end
-
+-- >>> FIN PARTE 2 (sigue la Parte 3) <<<
+-- >>> PARTE 3/7 <<<
 -- === NOMBRES DE BOSSES ===
 -- Navidad: los 5 nombres reales del evento. Playa: el juego los llama Boss1..Boss5 y RainbowBoss
 -- en el código; si conoces el nombre completo de cada uno, escríbelo aquí a la derecha.
@@ -1238,8 +1241,7 @@ function BOSSN.Scan()
     local text = #lines > 0 and table.concat(lines, "\n") or "No hay bosses activos ahora mismo."
     if BOSSN.paragraph then pcall(function() BOSSN.paragraph:SetDesc(text) end) else Notify("Bosses", text) end
 end
--- >>> FIN PARTE 2 (sigue la Parte 3) <<<
--- >>> PARTE 3/6 <<<
+
 -- === ATAQUE / BOSSES ===
 local function AttackTarget(target, hitbox)
     local char = GetCharacter()
@@ -1316,12 +1318,12 @@ local function StartBossFarm()
     State.AutoFarmBoss = true
     BOSSKEY.Watch()
     task.spawn(function()
-        local cur, curKey, curPos = nil, nil, nil -- boss que estás atacando (para detectar su muerte)
+        local cur, curKey, curPos, curXmas = nil, nil, nil, false -- boss que atacas (para detectar su muerte)
         while State.Alive and State.AutoFarmBoss do
             BOSSKEY.idle = false
             pcall(function()
                 if cur and (not cur.Parent or (GetBossHealth(cur) or 1) <= 0) then
-                    local info = { key = curKey, pos = curPos }
+                    local info = { key = curKey, pos = curPos, xmas = curXmas }
                     cur = nil
                     if BOSSKEY.onKill then pcall(BOSSKEY.onKill, info) end -- p. ej. reclamar su cofre
                 end
@@ -1347,6 +1349,7 @@ local function StartBossFarm()
                     return
                 end
                 cur, curKey = best, BOSSKEY.KeyOf(best)
+                curXmas = (curKey ~= nil and BOSSKEY.xmasKeys[curKey]) or CollectionService:HasTag(best, "ChristmasBoss")
                 curPos = PosOf(best) or curPos
                 if curKey and curPos then BOSSKEY.seen[curKey] = { pos = curPos, t = os.clock() } end
                 local hb = best:FindFirstChild("BossDamageHitbox", true)
@@ -1526,7 +1529,8 @@ local function StartAutoKill()
         end
     end))
 end
-
+-- >>> FIN PARTE 3 (sigue la Parte 4) <<<
+-- >>> PARTE 4/7 <<<
 -- === EVENTO DE NAVIDAD (por tags de CollectionService) ===
 -- Datos reales del juego: cada punto del evento tiene su tag, así que ya no se
 -- busca por nombre ni se recorre el mapa. Solo se leen listas pequeñas:
@@ -1540,7 +1544,7 @@ local XMAS = {
         advent = { on = false, tags = { "AdventCalendarPrompt" } },
     },
     visited = setmetatable({}, { __mode = "k" }), cooldown = 20,
-    prevSel = nil, ownsFarm = false, gen = 0, running = false, target = "Ninguno", wantBoss = false,
+    prevSel = nil, ownsFarm = false, gen = 0, running = false, sel = {}, toggles = {}, wantBoss = false,
     ownerCache = setmetatable({}, { __mode = "k" }),
 }
 
@@ -1598,6 +1602,39 @@ function XMAS.OwnerOf(inst)
     return owner
 end
 
+-- Cofres de la CASA navideña: NUNCA se visitan ni te teletransportas a ellos.
+-- Se detectan por su tag (ChristmasHouseChestSpot) en el objeto o en sus padres, o por estar
+-- a menos de 35 studs de uno de esos puntos y más cerca de él que de un cofre de boss.
+function XMAS.NearestTagDist(tag, pos)
+    local best = math.huge
+    for _, o in ipairs(CollectionService:GetTagged(tag)) do
+        local p = PosOf(o)
+        if p then
+            local d = (p - pos).Magnitude
+            if d < best then best = d end
+        end
+    end
+    return best
+end
+
+function XMAS.IsHouse(inst)
+    if not inst then return false end
+    local cur = inst
+    while cur and cur ~= Workspace do
+        if CollectionService:HasTag(cur, "ChristmasHouseChestSpot") then return true end
+        cur = cur.Parent
+    end
+    local pos = PosOf(inst)
+    if not pos and inst:IsA("ProximityPrompt") and inst.Parent then
+        local pp = inst.Parent
+        pos = (pp:IsA("BasePart") and pp.Position) or (pp:IsA("Attachment") and pp.WorldPosition) or nil
+    end
+    if not pos then return false end
+    local dh = XMAS.NearestTagDist("ChristmasHouseChestSpot", pos)
+    if dh > 35 then return false end
+    return dh < XMAS.NearestTagDist("ChristmasBossChestSpot", pos)
+end
+
 -- Cofre del boss que ACABAS de matar: el punto "ChristmasBossChestSpot" más cercano a donde murió.
 -- No depende de nombres. Los cofres de la CASA navideña nunca se tocan.
 function XMAS.NearestChestSpot(pos, maxDist)
@@ -1616,13 +1653,13 @@ function XMAS.PromptNear(spot)
     local sp = PosOf(spot)
     if not sp then return nil end
     local found = spot:FindFirstChildWhichIsA("ProximityPrompt", true)
-    if found and found.Enabled then return found end
+    if found and found.Enabled and not XMAS.IsHouse(found) then return found end
     local best, bestD = nil, 40
     local ok, parts = pcall(function() return Workspace:GetPartBoundsInRadius(sp, 40) end)
     if ok and parts then
         for _, part in ipairs(parts) do
             local pr = part:FindFirstChildWhichIsA("ProximityPrompt", true)
-            if pr and pr.Enabled then
+            if pr and pr.Enabled and not XMAS.IsHouse(pr) then
                 local d = (part.Position - sp).Magnitude
                 if d < bestD then best, bestD = pr, d end
             end
@@ -1631,37 +1668,85 @@ function XMAS.PromptNear(spot)
     return best
 end
 
-function XMAS.ClaimAfterKill(info)
-    if not State.ChristmasMode or not info or not info.pos or XMAS.claiming then return end
-    local spot = XMAS.NearestChestSpot(info.pos, 200)
-    if not spot then return end
-    XMAS.claiming = true
-    local deadline, fired = os.clock() + 10, 0
-    while os.clock() < deadline and State.Alive and State.ChristmasMode and fired < 3 do
-        local hrp, sp = GetHRP(), PosOf(spot)
-        if hrp and sp then
-            local dest = OutsidePos(spot, hrp.Position) or (sp + Vector3.new(0, 4, 0))
-            hrp.CFrame = CFrame.lookAt(dest, Vector3.new(sp.X, dest.Y, sp.Z))
-            hrp.AssemblyLinearVelocity = Vector3.zero
-        end
-        task.wait(0.3)
-        local prompt = XMAS.PromptNear(spot)
-        if prompt and type(fireproximityprompt) == "function" then
-            pcall(fireproximityprompt, prompt)
-            fired = fired + 1
-        end
-        task.wait(0.4)
+-- Va al cofre y lo activa: cerca del prompt, sin tiempo de espera ni línea de visión (valores locales)
+function XMAS.UsePrompt(spot, prompt)
+    if XMAS.IsHouse(prompt) or XMAS.IsHouse(spot) then return false end -- nunca a la casa navideña
+    local hrp = GetHRP()
+    local part = prompt.Parent
+    local ppos = (part and part:IsA("BasePart") and part.Position)
+        or (part and part:IsA("Attachment") and part.WorldPosition) or PosOf(spot)
+    if hrp and ppos then
+        local dir = Vector3.new(hrp.Position.X - ppos.X, 0, hrp.Position.Z - ppos.Z)
+        dir = dir.Magnitude > 0.5 and dir.Unit or Vector3.new(0, 0, 1)
+        local dest = ppos + dir * 4 + Vector3.new(0, 3, 0)
+        hrp.CFrame = CFrame.lookAt(dest, Vector3.new(ppos.X, dest.Y, ppos.Z))
+        hrp.AssemblyLinearVelocity = Vector3.zero
     end
-    XMAS.claiming = false
-    if fired > 0 then Notify("Navidad", "Cofre del boss reclamado.") end
+    task.wait(0.25)
+    pcall(function()
+        prompt.HoldDuration = 0
+        prompt.RequiresLineOfSight = false
+        prompt.MaxActivationDistance = math.max(prompt.MaxActivationDistance, 25)
+    end)
+    if type(fireproximityprompt) == "function" then
+        pcall(fireproximityprompt, prompt)
+    else
+        pcall(function() prompt:InputHoldBegin(); task.wait(0.1); prompt:InputHoldEnd() end)
+    end
 end
 
--- solo los cofres de los bosses que elegiste ("Todos" = los 5; "Ninguno" = ninguno)
+-- Al morir un boss navideño que tú atacaste: busca entre los 5 cofres de boss el que tenga su
+-- interacción activa y esté más cerca de donde murió, y lo reclama. Los cofres de la CASA nunca.
+function XMAS.ClaimAfterKill(info)
+    if not info or not info.xmas or XMAS.claiming then return end
+    XMAS.claiming = true
+    local pos = info.pos
+    local deadline, fired = os.clock() + 12, 0
+    while os.clock() < deadline and State.Alive and fired < 3 do
+        local best, bestPrompt, bestD = nil, nil, math.huge
+        for _, spot in ipairs(CollectionService:GetTagged("ChristmasBossChestSpot")) do
+            if spot:IsDescendantOf(Workspace) and not XMAS.IsHouse(spot) then
+                local sp = PosOf(spot)
+                local pr = sp and XMAS.PromptNear(spot)
+                if pr then
+                    local d = pos and (sp - pos).Magnitude or 0
+                    if d < bestD then best, bestPrompt, bestD = spot, pr, d end
+                end
+            end
+        end
+        if best then
+            XMAS.UsePrompt(best, bestPrompt)
+            fired = fired + 1
+            task.wait(0.8)
+        else
+            -- aún no aparece su interacción: acércate al cofre más cercano y espera
+            local near = pos and XMAS.NearestChestSpot(pos, math.huge)
+            local hrp, sp = GetHRP(), near and PosOf(near)
+            if hrp and sp then
+                local dest = OutsidePos(near, hrp.Position) or (sp + Vector3.new(0, 4, 0))
+                hrp.CFrame = CFrame.lookAt(dest, Vector3.new(sp.X, dest.Y, sp.Z))
+                hrp.AssemblyLinearVelocity = Vector3.zero
+            end
+            task.wait(0.6)
+        end
+    end
+    XMAS.claiming = false
+    if fired > 0 then Notify("Navidad", "Cofre del boss: interacción enviada (" .. fired .. ").") end
+end
+
+function XMAS.Count()
+    local n = 0
+    for _, b in ipairs(XMAS.bosses) do
+        if XMAS.sel[b] then n = n + 1 end
+    end
+    return n
+end
+
+-- solo los cofres de los bosses que elegiste (puedes elegir varios)
 function XMAS.IsAllowedChest(inst)
-    if XMAS.target == "Ninguno" then return false end
+    if XMAS.Count() == 0 then return false end
     local owner = XMAS.OwnerOf(inst)
-    if not owner then return false end
-    return XMAS.target == "Todos" or owner == XMAS.target
+    return owner ~= nil and XMAS.sel[owner] == true
 end
 
 function XMAS.Candidates()
@@ -1670,7 +1755,7 @@ function XMAS.Candidates()
         if cat.on then
             for _, tag in ipairs(cat.tags) do
                 for _, o in ipairs(CollectionService:GetTagged(tag)) do
-                    if o:IsDescendantOf(Workspace) and (not cat.owned or XMAS.IsAllowedChest(o)) then
+                    if o:IsDescendantOf(Workspace) and not XMAS.IsHouse(o) and (not cat.owned or XMAS.IsAllowedChest(o)) then
                         list[#list + 1] = o
                     end
                 end
@@ -1723,7 +1808,7 @@ function XMAS.Refresh()
     if XMAS.running then return end
     XMAS.running = true
     local gen = XMAS.gen
-task.spawn(function()
+    task.spawn(function()
         while State.Alive and gen == XMAS.gen and State.AutoChristmasSpots do
             pcall(XMAS.Step)
             task.wait(0.4)
@@ -1752,16 +1837,30 @@ function XMAS.Disarm() end
 function XMAS.ApplyTarget()
     for k in pairs(State.BossSelection) do State.BossSelection[k] = false end
     for _, n in ipairs(XMAS.bosses) do
-        State.BossSelection[n] = (XMAS.target == "Todos" or XMAS.target == n)
+        State.BossSelection[n] = XMAS.sel[n] == true
     end
-    State.ChristmasAll = (XMAS.target == "Todos")
+    State.ChristmasAll = (XMAS.Count() == #XMAS.bosses)
+end
+
+-- Elegir / quitar los 5 a la vez (y reflejarlo en los interruptores)
+function XMAS.SetAll(on)
+    for _, n in ipairs(XMAS.bosses) do
+        XMAS.sel[n] = on
+        local t = XMAS.toggles[n]
+        if t then pcall(function() t:Set(on) end) end
+    end
+    if XMAS.prevSel then
+        XMAS.ApplyTarget()
+    elseif XMAS.wantBoss and on then
+        XMAS.StartBoss()
+    end
 end
 
 function XMAS.StartBoss()
     XMAS.wantBoss = true
     if XMAS.prevSel then return end
-    if XMAS.target == "Ninguno" then
-        Notify("Navidad", "Elige primero un boss en «Boss de Navidad a atacar».")
+    if XMAS.Count() == 0 then
+        Notify("Navidad", "Elige primero al menos un boss de la lista «Elegir: …».")
         return
     end
     XMAS.prevSel = {}
@@ -1798,8 +1897,11 @@ end
 -- Filtro del Auto Farm de bosses: en modo Navidad solo va al cofre del boss elegido;
 -- en el farm normal NO te manda a cofres de bosses navideños.
 CHESTFILTER.fn = function(chest)
-    if XMAS.prevSel then return XMAS.IsAllowedChest(chest) end
-    return XMAS.OwnerOf(chest) == nil
+    if XMAS.IsHouse(chest) then return false end -- nunca a los cofres de la casa navideña
+    local owner = XMAS.OwnerOf(chest)
+    if XMAS.prevSel then return owner ~= nil and XMAS.sel[owner] == true end
+    if owner == nil then return true end
+    return State.BossSelection[owner] == true -- cofre de un boss navideño: solo si lo elegiste
 end
 BOSSKEY.onKill = XMAS.ClaimAfterKill -- al matar un boss navideño elegido, va a su cofre
 
@@ -1938,8 +2040,7 @@ Track(RunService.Heartbeat:Connect(function(dt)
         pcall(HPSync)
     end
 end))
--- >>> FIN PARTE 3 (sigue la Parte 4) <<<
--- >>> PARTE 4/6 <<<
+
 -- === FUNCIONES EXTRA ===
 local function FindPlayerByName(text)
     text = string.lower(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -2114,7 +2215,8 @@ local EX = {
 }
 setmetatable(EX.orig, { __mode = "k" })
 EX.shielded = setmetatable({}, { __mode = "k" })
-
+-- >>> FIN PARTE 4 (sigue la Parte 5) <<<
+-- >>> PARTE 5/7 <<<
 ---------------- Panel de rendimiento ----------------
 function EX.PerfSample(dt)
     local P = EX.perf
@@ -2444,7 +2546,7 @@ function DEST.Refresh()
     if mc then
         for _, c in ipairs(mc:GetChildren()) do add("Cristal: " .. c.Name, c) end
     end
-   -- otros gimnasios (nivel superior del Workspace con "Gym" en el nombre)
+    -- otros gimnasios (nivel superior del Workspace con "Gym" en el nombre)
     for _, c in ipairs(Workspace:GetChildren()) do
         if c ~= zg and (c:IsA("Model") or c:IsA("Folder")) and string.find(string.lower(c.Name), "gym", 1, true) then
             add("Gym: " .. c.Name, c)
@@ -2537,8 +2639,7 @@ function CRY.Start()
         CRY.thread = nil
     end)
 end
--- >>> FIN PARTE 4 (sigue la Parte 5) <<<
--- >>> PARTE 5/6 <<<
+
 ---------------- FPS Boost por bloques / OLED / niebla / popups ----------------
 function EX.OptimizeObject(o)
     if o:IsA("BasePart") then
@@ -2640,11 +2741,7 @@ function EX.ShieldCheck(o)
         if not EX.shielded[o] then EX.shielded[o] = { o.Visible, o.TextTransparency } end
         o.Visible = false
         o.TextTransparency = 1
-    elseif EX.shielded[o] then
-        local v = EX.shielded[o]
-        o.Visible = v[1]
-        o.TextTransparency = v[2]
-        EX.shielded[o] = nil
+    elseif EX.shielded[o] = nil
     end
 end
 
@@ -2698,7 +2795,8 @@ function EX.GuardStart()
         end
     end))
 end
-
+-- >>> FIN PARTE 5 (sigue la Parte 6) <<<
+-- >>> PARTE 6/7 <<<
 ---------------- Vuelo ----------------
 function EX.FlyStop()
     State.Fly = false
@@ -3187,8 +3285,7 @@ if Window then
         Inp(tabReb, "Meta de renacimientos", "ej: 5000 o 2.5K", function(txt) State.RebirthTargetValue = ToNum(txt) end)
     end
     end)
--- >>> FIN PARTE 5 (sigue la Parte 6) <<<
--- >>> PARTE 6/6 <<<
+
     ------------------------------------------------------------------
     -- PETS
     ------------------------------------------------------------------
@@ -3214,9 +3311,6 @@ if Window then
         Sld(tabPets, "Espacios de mascotas (al renacer y al equipar las mejores)", 1, 20, 12, function(v) State.BestCount = v end)
         Btn(tabPets, "Equipar mascotas de reps (cualquiera con perk de reps)", function()
             task.spawn(BEST.EquipPets, "__rep", State.BestCount or 12)
-        end)
-        Btn(tabPets, "Equipar las mejores mascotas (según el perk elegido)", function()
-            task.spawn(BEST.EquipPets, State.BestPerk or BEST.map[BEST.labels[1]], State.BestCount or 12)
         end)
         Btn(tabPets, "Equipar la mejor aura de reps", function()
             task.spawn(BEST.EquipAura, "__rep")
@@ -3248,7 +3342,8 @@ if Window then
         Btn(tabChaos, "Equipar Daño una vez", function() pcall(function() EquipChaosPack("dano") end) end)
     end
     end)
-
+-- >>> FIN PARTE 6 (sigue la Parte 7) <<<
+-- >>> PARTE 7/7 <<<
     ------------------------------------------------------------------
     -- KILLS & BRAWL
     ------------------------------------------------------------------
@@ -3440,15 +3535,18 @@ if Window then
         Sw(tabXmas, "Auto Christmas Boss (solo bosses navideños)", false, function(e)
             if e then XMAS.StartBoss() else XMAS.StopBoss() end
         end)
-        Drop(tabXmas, "Boss de Navidad a atacar (elige uno primero)", { "Ninguno", "Cookie Crusher", "Frostfang Yeti",
-            "Peppermint Commander", "Krampus Warlord", "North Star Titan", "Todos" }, "Ninguno", function(o)
-            XMAS.target = o
-            if XMAS.prevSel then
-                XMAS.ApplyTarget() -- cambia en vivo si ya está encendido
-            elseif XMAS.wantBoss and o ~= "Ninguno" then
-                XMAS.StartBoss() -- ya lo habías encendido: arranca al elegir
-            end
-        end)
+        for _, n in ipairs(XMAS.bosses) do
+            XMAS.toggles[n] = Sw(tabXmas, "Elegir: " .. BOSSN.Label(n), false, function(e)
+                XMAS.sel[n] = e
+                if XMAS.prevSel then
+                    XMAS.ApplyTarget() -- cambia en vivo si ya está encendido
+                elseif XMAS.wantBoss and XMAS.Count() > 0 then
+                    XMAS.StartBoss() -- ya lo habías encendido: arranca al elegir
+                end
+            end)
+        end
+        Btn(tabXmas, "Elegir los 5 bosses", function() XMAS.SetAll(true) end)
+        Btn(tabXmas, "Quitar todos", function() XMAS.SetAll(false) end)
         Sw(tabXmas, "Auto puntos de misión (ChristmasQuestSpot)", false, function(e) XMAS.SetCat("quest", e) end)
         Sw(tabXmas, "Auto cofre del boss elegido (solo ese cofre)", false, function(e) XMAS.SetCat("chests", e) end)
         Sw(tabXmas, "Auto Calendario de Adviento", false, function(e) XMAS.SetCat("advent", e) end)
@@ -3732,4 +3830,4 @@ Track(player.AncestryChanged:Connect(function()
 end))
 
 Notify("JEAN HUB PRIV v1", "Cargado correctamente. Créditos: Jean.")
--- >>> FIN: ya pegaste las 6 partes <<<
+-- >>> FIN: ya pegaste las 7 partes <<<
